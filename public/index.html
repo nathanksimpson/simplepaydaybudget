@@ -1,0 +1,561 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Payday Calculator</title>
+    <link rel="stylesheet" href="/styles.css" />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem("paydayTheme");
+          var choice = saved === "light" || saved === "dark" || saved === "system" ? saved : "system";
+          var dark =
+            choice === "dark" ||
+            (choice !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+          document.documentElement.dataset.theme = dark ? "dark" : "light";
+          document.documentElement.dataset.themeChoice = choice;
+        } catch (e) {
+          document.documentElement.dataset.theme = "light";
+          document.documentElement.dataset.themeChoice = "system";
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="auth-screen" class="page auth-page">
+      <div class="card auth-card">
+        <h1>Payday Calculator</h1>
+        <p class="muted">
+          Figure out how much you can spend each day until payday. Fill in your
+          balance, bills, and schedule. Your numbers save to your account.
+        </p>
+        <div class="auth-tabs" role="tablist">
+          <button id="show-login" type="button" class="tab is-active">Log in</button>
+          <button id="show-register" type="button" class="tab">Create account</button>
+        </div>
+        <form id="auth-form">
+          <label for="auth-email">Email</label>
+          <input id="auth-email" name="email" type="email" autocomplete="username" required />
+          <label for="auth-password">Password</label>
+          <input
+            id="auth-password"
+            name="password"
+            type="password"
+            autocomplete="current-password"
+            minlength="8"
+            required
+          />
+          <button id="auth-submit" type="submit">Log in</button>
+          <p id="auth-error" class="danger" hidden></p>
+        </form>
+        <div class="theme-switch" role="group" aria-label="Color theme">
+          <button type="button" class="theme-icon" data-theme-choice="system" title="Match your computer" aria-label="Match your computer">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"></rect><path d="M8 21h8M12 17v4"></path></svg>
+          </button>
+          <button type="button" class="theme-icon" data-theme-choice="light" title="Light colors" aria-label="Light colors">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4"></path></svg>
+          </button>
+          <button type="button" class="theme-icon" data-theme-choice="dark" title="Dark colors" aria-label="Dark colors">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4 7 7 0 0 0 20 14.5z"></path></svg>
+          </button>
+        </div>
+        <p class="muted demo-hint">
+          Quick try (no signup needed): <strong>demo@local.test</strong> /
+          <strong>payday-demo</strong>
+        </p>
+      </div>
+    </div>
+
+    <div id="app-screen" class="page" hidden>
+      <header class="app-header">
+        <div>
+          <h1>Payday Calculator</h1>
+          <p class="muted app-subtitle">
+            Figure out how much you can spend each day until payday. Fill in your
+            balance, bills, and schedule, and the results update automatically.
+          </p>
+        </div>
+        <div class="header-actions">
+          <span id="save-status" class="muted save-status" role="status" aria-live="polite">Not saved yet</span>
+          <span id="user-email" class="chip"></span>
+          <div class="theme-switch" role="group" aria-label="Color theme">
+            <button type="button" class="theme-icon" data-theme-choice="system" title="Match your computer" aria-label="Match your computer">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"></rect><path d="M8 21h8M12 17v4"></path></svg>
+            </button>
+            <button type="button" class="theme-icon" data-theme-choice="light" title="Light colors" aria-label="Light colors">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4"></path></svg>
+            </button>
+            <button type="button" class="theme-icon" data-theme-choice="dark" title="Dark colors" aria-label="Dark colors">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4 7 7 0 0 0 20 14.5z"></path></svg>
+            </button>
+          </div>
+          <button id="save-now" type="button">Save</button>
+          <button id="logout" class="secondary" type="button">Log out</button>
+        </div>
+      </header>
+
+      <p id="app-error" class="banner danger" hidden></p>
+      <p id="app-loading" class="banner muted">Loading your budget…</p>
+      <p id="payday-nudge" class="banner warning" hidden>
+        Set next payday in <strong>Payday Schedule</strong> so Results can count your days.
+      </p>
+
+      <div class="view-tabs" role="tablist" aria-label="Budget view">
+        <button id="tab-payday" type="button" class="tab is-active" role="tab" aria-selected="true">
+          This payday
+        </button>
+        <button id="tab-preview" type="button" class="tab" role="tab" aria-selected="false">
+          Next month
+        </button>
+      </div>
+
+      <div class="results-bar card">
+        <div class="results-bar-head">
+          <button id="results-toggle" class="results-toggle" type="button" aria-expanded="true" aria-controls="results-body">
+            Results
+          </button>
+          <div class="results-compact">
+            <span class="results-compact-top">
+              <span id="compact-label" class="results-compact-label">Daily budget</span>
+              <label class="results-currency-label" for="results-currency">Show in</label>
+              <select id="results-currency" class="results-currency" aria-label="Show daily budget in"></select>
+            </span>
+            <span id="compact-value" class="results-compact-value">--</span>
+          </div>
+        </div>
+        <div class="results-body" id="results-body">
+          <div class="results-grid">
+            <div class="result-box recessed result-days">
+              <div id="days-remaining-label" class="muted">Days remaining</div>
+              <div id="days-remaining" class="result-value">--</div>
+              <div class="muted">Today doesn’t count as a spend day</div>
+            </div>
+            <div class="result-box result-payday">
+              <div id="payday-box-label" class="muted">Next payday</div>
+              <div id="payday-label" class="result-value">--</div>
+              <div id="payday-in" class="muted"></div>
+            </div>
+            <div class="result-box recessed result-leftover" id="leftover-box">
+              <div class="muted">Remaining balance</div>
+              <div id="leftover" class="result-value">--</div>
+            </div>
+            <div class="result-box result-daily">
+              <div class="muted">Daily allowance</div>
+              <div id="daily-allowance" class="result-value">--</div>
+            </div>
+            <div class="result-box recessed result-weekly">
+              <div class="muted">Weekly Budget (Sun-Sat)</div>
+              <div id="weekly-allowance" class="result-value">--</div>
+            </div>
+            <div class="result-box result-savings">
+              <div class="muted">Savings per day</div>
+              <div id="savings-per-day" class="result-value">--</div>
+            </div>
+            <div class="result-box recessed result-after">
+              <div class="muted">Allowance after savings</div>
+              <div id="after-savings" class="result-value">--</div>
+            </div>
+          </div>
+          <p id="rates-status" class="muted rates-status" hidden></p>
+          <div id="preview-category-spend" class="preview-category-spend" hidden>
+            <h3 class="preview-category-title">Spend by category</h3>
+            <div id="preview-category-spend-body" class="preview-category-spend-body"></div>
+          </div>
+          <div id="warnings" class="warnings" style="margin-top: 10px"></div>
+        </div>
+      </div>
+
+      <div class="layout">
+        <div class="column stack">
+          <details class="section card" data-section data-payday-view>
+            <summary>Balance and Goals</summary>
+            <div class="section-body">
+              <div class="grid">
+                <div>
+                  <label for="display-currency">Show leftover in</label>
+                  <select id="display-currency"></select>
+                  <div class="muted">
+                    Results (leftover and daily numbers) use this currency. Each income or bill can
+                    use a different one.
+                  </div>
+                </div>
+                <div>
+                  <label for="current-balance">Current balance</label>
+                  <input id="current-balance" type="number" min="0" step="0.01" />
+                  <div class="muted">Enter this amount in the leftover currency above.</div>
+                </div>
+                <div class="inline" style="align-items: flex-end">
+                  <label>
+                    <input id="daily-target-enabled" type="checkbox" />
+                    Use a spending target
+                  </label>
+                </div>
+                <div data-goal-fields="daily-target">
+                  <label for="daily-target">Spending target amount</label>
+                  <input id="daily-target" type="number" min="0" step="0.01" />
+                </div>
+                <div data-goal-fields="daily-target">
+                  <label for="target-period">Target period</label>
+                  <select id="target-period">
+                    <option value="daily">Daily</option>
+                    <option value="weekly">Weekly (Sun-Sat)</option>
+                  </select>
+                  <div class="muted">Weekly compares against the remaining days this week.</div>
+                </div>
+                <div class="inline" style="align-items: flex-end">
+                  <label>
+                    <input id="savings-goal-enabled" type="checkbox" />
+                    Use a savings goal by payday
+                  </label>
+                </div>
+                <div data-goal-fields="savings-goal">
+                  <label for="savings-goal">Savings goal amount</label>
+                  <input id="savings-goal" type="number" min="0" step="0.01" />
+                </div>
+              </div>
+            </div>
+          </details>
+
+          <details class="section card" data-section data-payday-view>
+            <summary>Payday Schedule</summary>
+            <div class="section-body">
+              <div class="grid">
+                <div>
+                  <label for="schedule-mode">Schedule type</label>
+                  <select id="schedule-mode">
+                    <option value="manual">Manual date</option>
+                    <option value="recurring">Recurring</option>
+                  </select>
+                </div>
+                <div data-schedule-fields="manual">
+                  <label for="manual-date">Next payday</label>
+                  <input id="manual-date" type="date" />
+                </div>
+              </div>
+              <div class="grid" data-schedule-fields="recurring" style="margin-top: 12px" hidden>
+                <div>
+                  <label for="recurrence-type">Recurring type</label>
+                  <select id="recurrence-type">
+                    <option value="weekly">Weekly</option>
+                    <option value="biweekly">Biweekly</option>
+                    <option value="monthly">Monthly</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="anchor-date">Anchor date</label>
+                  <input id="anchor-date" type="date" />
+                </div>
+                <div>
+                  <label for="interval">Interval</label>
+                  <input id="interval" type="number" min="1" step="1" />
+                  <div class="muted">Weekly/biweekly use weeks. Monthly uses months.</div>
+                </div>
+              </div>
+            </div>
+          </details>
+
+          <details class="section card" data-section data-payday-view>
+            <summary>Income</summary>
+            <div class="section-body">
+              <div class="section-toolbar">
+                <div class="muted">Pay you expect before the next payday is added to leftover.</div>
+                <div class="buttons">
+                  <button id="arrange-income-categories" class="ghost toolbar-secondary" type="button">Arrange categories</button>
+                  <button id="add-income-category" class="ghost toolbar-secondary" type="button">Add category</button>
+                  <button id="add-income" type="button">Add income</button>
+                </div>
+              </div>
+              <div id="incomes-empty" class="empty empty-state">
+                <p>No income yet. Add pay you expect before payday.</p>
+                <button id="empty-add-income" type="button">Add your first income</button>
+              </div>
+              <div id="incomes-body" class="bills-grid" style="margin-top: 8px"></div>
+            </div>
+          </details>
+
+          <details class="section card" data-section data-payday-view>
+            <summary>Bills</summary>
+            <div class="section-body">
+              <div class="section-toolbar">
+                <div class="muted">Only bills that occur before the next payday are subtracted.</div>
+                <div class="buttons">
+                  <button id="arrange-bill-groups" class="ghost toolbar-secondary" type="button">Arrange groups</button>
+                  <button id="arrange-expense-categories" class="ghost toolbar-secondary" type="button">Arrange categories</button>
+                  <button id="add-expense-category" class="ghost toolbar-secondary" type="button">Add category</button>
+                  <button id="add-expense" type="button">Add bill</button>
+                </div>
+              </div>
+              <div id="expenses-empty" class="empty empty-state">
+                <p>No bills yet. Add rent, food, and other costs before payday.</p>
+                <button id="empty-add-expense" type="button">Add your first bill</button>
+              </div>
+              <div id="expenses-body" class="bills-groups" style="margin-top: 8px"></div>
+            </div>
+          </details>
+
+          <details class="section card" data-section data-preview-view hidden>
+            <summary>Next month income</summary>
+            <div class="section-body">
+              <p id="preview-month-copy" class="muted">
+                This is a preview of next calendar month. Leftover starts from the pay you type
+                here. Starting money is 0 unless you add leftover from this payday.
+              </p>
+              <div class="grid" style="margin-bottom: 12px">
+                <div>
+                  <label for="preview-display-currency">Show leftover in</label>
+                  <select id="preview-display-currency"></select>
+                  <div class="muted">
+                    Same leftover currency as This payday. Next-month pay and copied bills convert
+                    into this.
+                  </div>
+                </div>
+                <div>
+                  <label for="preview-starting-balance">Starting money</label>
+                  <input id="preview-starting-balance" type="number" min="0" step="0.01" />
+                  <div class="muted">Usually 0. Type leftover from this payday if you want it included.</div>
+                  <button id="use-payday-leftover" class="ghost" type="button" style="margin-top: 8px; width: auto">
+                    Use this payday leftover
+                  </button>
+                </div>
+              </div>
+              <div class="section-toolbar">
+                <div class="muted">Add the paycheck you expect next month.</div>
+                <button id="add-preview-income" type="button">Add income</button>
+              </div>
+              <div id="preview-incomes-empty" class="empty empty-state">
+                <p>No next-month pay yet. Add the paycheck you expect.</p>
+                <button id="empty-add-preview-income" type="button">Add your first income</button>
+              </div>
+              <div id="preview-incomes-body" class="bills-grid" style="margin-top: 8px"></div>
+            </div>
+          </details>
+
+          <details class="section card" data-section data-preview-view hidden>
+            <summary>Bills to include</summary>
+            <div class="section-body">
+              <p class="muted">
+                Monthly bills are already checked. Tick any other bill you want next month.
+                You can change the Amount here for next month only — This payday stays the same.
+                Groups match This payday.
+              </p>
+              <div id="preview-bills-empty" class="empty">
+                Add bills on This payday first. Monthly ones will show up here.
+              </div>
+              <div id="preview-bills-body" class="preview-bills" style="margin-top: 8px"></div>
+            </div>
+          </details>
+
+          <details class="section card" data-section data-preview-view hidden>
+            <summary>Next month expenses</summary>
+            <div class="section-body">
+              <div class="section-toolbar">
+                <div class="muted">
+                  Extra spend for next month only (trips, gifts, one-offs). These never show on This
+                  payday. Put them in the same groups as your bills if you like.
+                </div>
+                <div class="buttons">
+                  <button id="arrange-preview-bill-groups" class="ghost toolbar-secondary" type="button">Arrange groups</button>
+                  <button id="add-preview-expense" type="button">Add expense</button>
+                </div>
+              </div>
+              <div id="preview-expenses-empty" class="empty empty-state">
+                <p>No next-month-only expenses yet.</p>
+                <button id="empty-add-preview-expense" type="button">Add your first expense</button>
+              </div>
+              <div id="preview-expenses-body" class="bills-groups" style="margin-top: 8px"></div>
+            </div>
+          </details>
+
+          <details class="section card" data-section>
+            <summary>Import previous budget</summary>
+            <div class="section-body">
+              <ol class="import-steps">
+                <li>
+                  Open the
+                  <a href="https://nathanksimpson.github.io/simplepaydaybudget" target="_blank" rel="noreferrer">
+                    old Payday Calculator
+                  </a>
+                  in another tab.
+                </li>
+                <li>
+                  Click <strong>Export</strong> at the top. Your computer will download
+                  <code>payday-session.json</code>.
+                </li>
+                <li>Come back here. Choose that file, or paste the text below.</li>
+                <li>Click <strong>Preview import</strong>, then <strong>Replace my saved budget</strong> if it looks right.</li>
+              </ol>
+              <div class="grid">
+                <div>
+                  <label for="import-file">Import from file</label>
+                  <input id="import-file" type="file" accept="application/json,.json,text/plain" />
+                </div>
+                <div>
+                  <label for="import-text">Paste JSON</label>
+                  <textarea id="import-text" placeholder="Paste exported JSON here..."></textarea>
+                </div>
+              </div>
+              <div class="buttons" style="margin-top: 8px">
+                <button id="import-preview" class="secondary" type="button">Preview import</button>
+                <button id="import-apply" type="button" disabled>Replace my saved budget</button>
+              </div>
+              <p id="import-status" class="muted" hidden></p>
+              <div id="import-preview-box" class="import-preview" hidden></div>
+            </div>
+          </details>
+
+          <details class="section card" data-section>
+            <summary>Session</summary>
+            <div class="section-body">
+              <div class="buttons">
+                <button id="export-budget" class="secondary" type="button">Export</button>
+                <button id="reset-budget" class="ghost" type="button">Reset</button>
+              </div>
+              <div class="muted">
+                Export downloads a JSON backup (like the old site). Reset clears this form and the
+                budget saved on your account.
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <div class="column stack">
+          <details class="card help-card" id="help-card">
+            <summary><h2>Help</h2></summary>
+            <div class="help-body">
+            <p>
+              <span class="chip">How it works</span>
+              We find your next payday, count how many days remain, subtract bills
+              that happen before payday, and divide the remaining balance by the days left.
+            </p>
+            <p>
+              <span class="chip">Saved data</span>
+              Log in to keep your budget on your account. Use Import previous budget
+              to bring in a payday-session.json file from the old site.
+            </p>
+            <p>
+              <span class="chip">Currencies</span>
+              Pick one leftover currency for the whole budget. Then pick a currency on
+              each income or bill. If those differ, the app loads today’s exchange rates
+              and converts before it adds leftover and daily numbers. Cash on hand and
+              goals stay in the leftover currency.
+            </p>
+            <p>
+              <span class="chip">Assumptions</span>
+              Dates use your local time. Bills are simple fixed amounts and do not
+              account for tax or fees. Savings goals are assumed due by payday.
+            </p>
+            <p>
+              <span class="chip">Next month</span>
+              Open the Next month tab to type next month’s pay. Monthly bills copy in — tick others
+              to include, and edit Amount for next month only. Add next-month-only expenses for
+              one-offs. Results show spend by category. This is a calendar-month preview, not your
+              payday leftover.
+            </p>
+            <p>
+              <span class="chip">Colors</span>
+              Income cards are green-tinted. Bills use a color stripe by category (rent, food,
+              transport, and so on). Leftover turns green when you are ahead and red when you
+              are short.
+            </p>
+            <p>
+              <span class="chip">Theme</span>
+              Use the three icons at the top: computer follows your device, sun is light, moon is dark.
+              The app remembers the one you last tapped.
+            </p>
+            <p>
+              <span class="chip">Your categories</span>
+              Built-in categories keep their colors. Click <strong>Add category</strong> (or
+              <strong>Add category…</strong> in a row’s Category menu) to make your own. Names save
+              with your budget. Pick a swatch or any color so the stripe on that card is easy to spot.
+              Click <strong>Arrange categories</strong> to move names up or down (drag on a larger
+              screen). That order is what you see in the Category menu.
+            </p>
+            <p>
+              <span class="chip">Bill groups</span>
+              Groups are folders for bills (Home, Kids, Subscriptions) — separate from category colors.
+              On Bills, click <strong>Arrange groups</strong> to add, rename, delete, and reorder
+              groups (↑/↓, or drag on a larger screen). On each bill, pick a <strong>Group</strong>
+              and use ↑/↓ to reorder inside that group. Next month’s Bills to include uses the same
+              groups. Next-month-only expenses can sit in those groups too.
+            </p>
+            <p>
+              <span class="chip">Desktop size</span>
+              On a wide screen the planner stretches wider and uses larger type so cards and Results
+              are easier to read. On a phone it stays compact.
+            </p>
+            <div id="color-legend" class="color-legend" aria-label="Category colors">
+              <span class="cat-chip cat-housing">Housing</span>
+              <span class="cat-chip cat-utilities">Utilities</span>
+              <span class="cat-chip cat-food">Food</span>
+              <span class="cat-chip cat-transport">Transport</span>
+              <span class="cat-chip cat-insurance">Insurance</span>
+              <span class="cat-chip cat-subscriptions">Subscriptions</span>
+              <span class="cat-chip cat-debt">Debt</span>
+              <span class="cat-chip cat-paycheck">Paycheck</span>
+            </div>
+            <p>
+              <span class="chip">Limitations</span>
+              This is a simple calculator and does not replace a full budget planner.
+            </p>
+            </div>
+          </details>
+        </div>
+      </div>
+    </div>
+    <dialog id="category-dialog" class="category-dialog">
+      <form id="category-form">
+        <h2 id="category-dialog-title">Add category</h2>
+        <p class="muted">
+          Type a name, then pick a color. Built-in categories already have colors. Yours need one
+          so income and bill cards stay easy to tell apart.
+        </p>
+        <label for="category-name">Category name</label>
+        <input id="category-name" name="name" maxlength="32" required placeholder="Pets, childcare, gym…" />
+        <p class="muted">Suggested colors</p>
+        <div id="category-swatches" class="color-swatches" role="group" aria-label="Suggested colors"></div>
+        <label class="color-any" for="category-color">
+          Any color
+          <input id="category-color" name="color" type="color" value="#0369a1" />
+        </label>
+        <p id="category-dialog-error" class="danger" hidden></p>
+        <div class="buttons">
+          <button id="category-save" type="submit">Save category</button>
+          <button id="category-delete" class="ghost" type="button" hidden>Delete</button>
+          <button id="category-cancel" class="secondary" type="button">Cancel</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="arrange-dialog" class="category-dialog arrange-dialog">
+      <div class="arrange-dialog-body">
+        <h2 id="arrange-dialog-title">Arrange categories</h2>
+        <p class="muted">
+          Move names up or down. On a larger screen you can also drag the handle on the left. The
+          Category menu uses this order.
+        </p>
+        <ul id="arrange-list" class="arrange-list" aria-label="Category order"></ul>
+        <div class="buttons">
+          <button id="arrange-done" type="button">Done</button>
+        </div>
+      </div>
+    </dialog>
+    <dialog id="groups-dialog" class="category-dialog arrange-dialog groups-dialog">
+      <div class="arrange-dialog-body">
+        <h2 id="groups-dialog-title">Arrange bill groups</h2>
+        <p class="muted">
+          Groups organize bills on This payday and Next month. Categories still set the color.
+          Rename a group, move it with ↑/↓ (or drag), and reorder bills inside each group the same
+          way. Deleting a group leaves its bills in Ungrouped.
+        </p>
+        <div class="groups-dialog-toolbar">
+          <button id="groups-add" type="button">Add group</button>
+        </div>
+        <ul id="groups-list" class="arrange-list" aria-label="Bill groups"></ul>
+        <div class="buttons">
+          <button id="groups-done" type="button">Done</button>
+        </div>
+      </div>
+    </dialog>
+    <script src="/app.js"></script>
+  </body>
+</html>
