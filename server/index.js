@@ -906,10 +906,15 @@ async function handleGetRates() {
       const payload = await fetchFallbackRates();
       cached = { payload, fetchedAt: Date.now() };
       return json(payload);
-    } catch {
-      const message = primaryError instanceof Error ? primaryError.message : "Could not load today's exchange rates.";
+    } catch (fallbackError) {
+      console.error("rates_error", {
+        primary: primaryError instanceof Error ? primaryError.message : String(primaryError),
+        fallback: fallbackError instanceof Error ? fallbackError.message : String(fallbackError)
+      });
+      // Older rates beat no rates: reuse the last good set if this Worker still has one.
+      if (cached?.payload) return json({ ...cached.payload, stale: true });
       return errorJson(
-        `${message} Amounts in other currencies are not converted until rates load. Same-currency numbers still work.`,
+        "Couldn't load today's exchange rates. Amounts in other currencies aren't converted yet. Same-currency numbers still work.",
         503
       );
     }

@@ -25,31 +25,7 @@
   <body>
     <div id="auth-screen" class="page auth-page">
       <div class="card auth-card">
-        <h1>Payday Calculator</h1>
-        <p class="muted">
-          Figure out how much you can spend each day until payday. Fill in your
-          balance, bills, and schedule. Your numbers save to your account.
-        </p>
-        <div class="auth-tabs" role="tablist">
-          <button id="show-login" type="button" class="tab is-active">Log in</button>
-          <button id="show-register" type="button" class="tab">Create account</button>
-        </div>
-        <form id="auth-form">
-          <label for="auth-email">Email</label>
-          <input id="auth-email" name="email" type="email" autocomplete="username" required />
-          <label for="auth-password">Password</label>
-          <input
-            id="auth-password"
-            name="password"
-            type="password"
-            autocomplete="current-password"
-            minlength="8"
-            required
-          />
-          <button id="auth-submit" type="submit">Log in</button>
-          <p id="auth-error" class="danger" hidden></p>
-        </form>
-        <div class="theme-switch" role="group" aria-label="Color theme">
+        <div class="theme-switch auth-theme" role="group" aria-label="Color theme">
           <button type="button" class="theme-icon" data-theme-choice="system" title="Match your computer" aria-label="Match your computer">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"></rect><path d="M8 21h8M12 17v4"></path></svg>
           </button>
@@ -60,25 +36,57 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4 7 7 0 0 0 20 14.5z"></path></svg>
           </button>
         </div>
-        <p class="muted demo-hint">
-          Quick try (no signup needed): <strong>demo@local.test</strong> /
-          <strong>payday-demo</strong>
+        <div class="auth-brand">
+          <span class="auth-logo" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7a2 2 0 0 1 2-2h11v4"/><path d="M4 7v10a2 2 0 0 0 2 2h13V9H6a2 2 0 0 1-2-2z"/><circle cx="15.5" cy="14" r="1.2"/></svg></span>
+          <h1>Payday Calculator</h1>
+        </div>
+        <p class="muted auth-intro">
+          See how much you can spend each day until payday. Your numbers save to your account.
         </p>
+        <div class="auth-switch" role="tablist" aria-label="Log in or create an account" data-mode="login">
+          <button id="show-login" type="button" role="tab" class="auth-switch-option is-active" aria-selected="true">Log in</button>
+          <button id="show-register" type="button" role="tab" class="auth-switch-option" aria-selected="false">Create account</button>
+        </div>
+        <form id="auth-form" novalidate>
+          <h2 id="auth-heading" class="auth-heading">Welcome back</h2>
+          <label for="auth-email">Email</label>
+          <input id="auth-email" name="email" type="email" autocomplete="username" inputmode="email" required />
+          <label for="auth-password">Password</label>
+          <div class="password-field">
+            <input
+              id="auth-password"
+              name="password"
+              type="password"
+              autocomplete="current-password"
+              minlength="8"
+              required
+            />
+            <button id="auth-toggle-password" type="button" class="password-toggle" aria-label="Show password" aria-pressed="false">Show</button>
+          </div>
+          <p id="auth-password-hint" class="muted auth-hint" hidden>At least 8 characters.</p>
+          <p id="auth-error" class="danger auth-error" role="alert" hidden></p>
+          <button id="auth-submit" type="submit" class="auth-submit">Log in</button>
+        </form>
+        <div class="auth-demo">
+          <p class="muted">Just looking? Try it with sample numbers.</p>
+          <button id="auth-demo" type="button" class="ghost">Try the demo</button>
+        </div>
       </div>
     </div>
 
     <div id="app-screen" class="page" hidden>
-      <header class="app-header">
-        <div>
-          <h1>Payday Calculator</h1>
-          <p class="muted app-subtitle">
-            Figure out how much you can spend each day until payday. Fill in your
-            balance, bills, and schedule, and the results update automatically.
-          </p>
+      <header class="app-topbar">
+        <div class="topbar-brand">
+          <span class="auth-logo topbar-logo" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7a2 2 0 0 1 2-2h11v4"/><path d="M4 7v10a2 2 0 0 0 2 2h13V9H6a2 2 0 0 1-2-2z"/><circle cx="15.5" cy="14" r="1.2"/></svg></span>
+          <h1>Payday<span class="hide-on-phone"> Calculator</span></h1>
+        </div>
+        <div class="view-tabs seg-switch" role="tablist" aria-label="Budget view" data-mode="payday">
+          <button id="tab-payday" type="button" class="seg-option is-active" role="tab" aria-selected="true">This payday</button>
+          <button id="tab-preview" type="button" class="seg-option" role="tab" aria-selected="false">Next month</button>
         </div>
         <div class="header-actions">
           <span id="save-status" class="muted save-status" role="status" aria-live="polite">Not saved yet</span>
-          <span id="user-email" class="chip"></span>
+          <button id="save-now" type="button" class="save-retry" hidden>Try saving again</button>
           <div class="theme-switch" role="group" aria-label="Color theme">
             <button type="button" class="theme-icon" data-theme-choice="system" title="Match your computer" aria-label="Match your computer">
               <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"></rect><path d="M8 21h8M12 17v4"></path></svg>
@@ -90,25 +98,18 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4 7 7 0 0 0 20 14.5z"></path></svg>
             </button>
           </div>
-          <button id="save-now" type="button">Save</button>
-          <button id="logout" class="secondary" type="button">Log out</button>
+          <span id="user-email" class="chip user-chip"></span>
+          <button id="logout" class="ghost" type="button">Log out</button>
         </div>
       </header>
 
       <p id="app-error" class="banner danger" hidden></p>
       <p id="app-loading" class="banner muted">Loading your budget…</p>
       <p id="payday-nudge" class="banner warning" hidden>
-        Set next payday in <strong>Payday Schedule</strong> so Results can count your days.
+        Set your next payday so Results can count your days.
+        <button type="button" id="go-to-schedule" class="banner-action">Set payday</button>
       </p>
 
-      <div class="view-tabs" role="tablist" aria-label="Budget view">
-        <button id="tab-payday" type="button" class="tab is-active" role="tab" aria-selected="true">
-          This payday
-        </button>
-        <button id="tab-preview" type="button" class="tab" role="tab" aria-selected="false">
-          Next month
-        </button>
-      </div>
 
       <div class="results-bar card">
         <div class="results-bar-head">
@@ -217,7 +218,7 @@
             </div>
           </details>
 
-          <details class="section card" data-section data-payday-view>
+          <details id="schedule-section" class="section card" data-section data-payday-view>
             <summary>Payday Schedule</summary>
             <div class="section-body">
               <div class="grid">
@@ -468,15 +469,14 @@
               Built-in categories keep their colors. Click <strong>Add category</strong> (or
               <strong>Add category…</strong> in a row’s Category menu) to make your own. Names save
               with your budget. Pick a swatch or any color so the stripe on that card is easy to spot.
-              Click <strong>Arrange categories</strong> to move names up or down (drag on a larger
-              screen). That order is what you see in the Category menu.
+              Click <strong>Arrange categories</strong> and drag the ⋮⋮ handle to reorder them. That order is what you see in the Category menu.
             </p>
             <p>
               <span class="chip">Bill groups</span>
               Groups are folders for bills (Home, Kids, Subscriptions) — separate from category colors.
               On Bills, click <strong>Arrange groups</strong> to add, rename, delete, and reorder
-              groups (↑/↓, or drag on a larger screen). On each bill, pick a <strong>Group</strong>
-              and use ↑/↓ to reorder inside that group. Next month’s Bills to include uses the same
+              groups by dragging the ⋮⋮ handle. Drag a bill card by its ⋮⋮ handle to reorder it or move it
+              into another group. Next month’s Bills to include uses the same
               groups. Next-month-only expenses can sit in those groups too.
             </p>
             <p>
@@ -530,8 +530,7 @@
       <div class="arrange-dialog-body">
         <h2 id="arrange-dialog-title">Arrange categories</h2>
         <p class="muted">
-          Move names up or down. On a larger screen you can also drag the handle on the left. The
-          Category menu uses this order.
+          Drag the ⋮⋮ handle to reorder. The Category menu uses this order.
         </p>
         <ul id="arrange-list" class="arrange-list" aria-label="Category order"></ul>
         <div class="buttons">
@@ -544,8 +543,8 @@
         <h2 id="groups-dialog-title">Arrange bill groups</h2>
         <p class="muted">
           Groups organize bills on This payday and Next month. Categories still set the color.
-          Rename a group, move it with ↑/↓ (or drag), and reorder bills inside each group the same
-          way. Deleting a group leaves its bills in Ungrouped.
+          Rename a group, drag the ⋮⋮ handle to reorder groups, and drag bills to reorder them or
+          move them between groups. Deleting a group leaves its bills in Ungrouped.
         </p>
         <div class="groups-dialog-toolbar">
           <button id="groups-add" type="button">Add group</button>

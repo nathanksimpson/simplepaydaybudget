@@ -120,6 +120,11 @@ const App = (() => {
     authError: document.getElementById("auth-error"),
     showLogin: document.getElementById("show-login"),
     showRegister: document.getElementById("show-register"),
+    authSwitch: document.querySelector(".auth-switch"),
+    authHeading: document.getElementById("auth-heading"),
+    authPasswordHint: document.getElementById("auth-password-hint"),
+    authTogglePassword: document.getElementById("auth-toggle-password"),
+    authDemo: document.getElementById("auth-demo"),
     userEmail: document.getElementById("user-email"),
     saveStatus: document.getElementById("save-status"),
     saveNow: document.getElementById("save-now"),
@@ -991,13 +996,57 @@ const App = (() => {
     return data;
   }
 
+  const DEMO_LOGIN = { email: "demo@local.test", password: "payday-demo" };
+
   function setAuthMode(next) {
-    mode = next;
-    els.showLogin.classList.toggle("is-active", mode === "login");
-    els.showRegister.classList.toggle("is-active", mode === "register");
-    els.authSubmit.textContent = mode === "login" ? "Log in" : "Create account";
-    els.authPassword.autocomplete = mode === "login" ? "current-password" : "new-password";
+    mode = next === "register" ? "register" : "login";
+    const isLogin = mode === "login";
+    // The switch at the top only picks the mode; the one real submit button is below the form.
+    els.authSwitch.dataset.mode = mode;
+    els.showLogin.classList.toggle("is-active", isLogin);
+    els.showRegister.classList.toggle("is-active", !isLogin);
+    els.showLogin.setAttribute("aria-selected", String(isLogin));
+    els.showRegister.setAttribute("aria-selected", String(!isLogin));
+    els.authHeading.textContent = isLogin ? "Welcome back" : "Create your account";
+    els.authSubmit.textContent = isLogin ? "Log in" : "Create account";
+    els.authPassword.autocomplete = isLogin ? "current-password" : "new-password";
+    els.authPasswordHint.hidden = isLogin;
     els.authError.hidden = true;
+  }
+
+  function showAuthError(message) {
+    els.authError.hidden = !message;
+    els.authError.textContent = message || "";
+  }
+
+  function authProblem(email, password) {
+    if (!email.trim()) return "Enter your email.";
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) return "That email doesn't look right.";
+    if (!password) return "Enter your password.";
+    if (mode === "register" && password.length < 8) return "Use at least 8 characters for your password.";
+    return "";
+  }
+
+  async function submitAuth(path, email, password) {
+    showAuthError("");
+    els.authSubmit.disabled = true;
+    els.authDemo.disabled = true;
+    const label = els.authSubmit.textContent;
+    els.authSubmit.textContent = mode === "login" ? "Logging in…" : "Creating account…";
+    try {
+      const data = await api(path, {
+        method: "POST",
+        body: JSON.stringify({ email: email.trim(), password }),
+      });
+      els.authPassword.value = "";
+      await loadPlanner(data.user.email);
+    } catch (error) {
+      showAuthError(error.message);
+    } finally {
+      els.authSubmit.disabled = false;
+      els.authDemo.disabled = false;
+      els.authSubmit.textContent = label;
+    }
   }
 
   function showAuth() {
@@ -1041,6 +1090,7 @@ const App = (() => {
   function showSaveSuccess() {
     saveState = "saved";
     saveErrorActive = false;
+    els.saveNow.hidden = true;
     lastSavedAt = new Date();
     setStatus(`Saved · ${formatSavedTime(lastSavedAt)}`, "success");
   }
@@ -1048,6 +1098,7 @@ const App = (() => {
   function showSaveError(message) {
     saveState = "error";
     saveErrorActive = true;
+    els.saveNow.hidden = false;
     setStatus(message || "Could not save", "danger");
   }
 
@@ -1198,13 +1249,19 @@ const App = (() => {
 
   function setupHelpCard() {
     if (!els.helpCard) return;
-    const narrow = window.matchMedia("(max-width: 899px)");
-    const apply = () => {
-      els.helpCard.open = !narrow.matches;
-    };
-    apply();
-    if (narrow.addEventListener) narrow.addEventListener("change", apply);
-    else narrow.addListener(apply);
+    // Help starts closed so the planner gets the space; it remembers if you open it.
+    try {
+      els.helpCard.open = localStorage.getItem("paydayHelpOpen") === "1";
+    } catch {
+      els.helpCard.open = false;
+    }
+    els.helpCard.addEventListener("toggle", () => {
+      try {
+        localStorage.setItem("paydayHelpOpen", els.helpCard.open ? "1" : "0");
+      } catch {
+        // Fine if storage is blocked.
+      }
+    });
   }
 
   function showAppError(message) {
@@ -1233,8 +1290,23 @@ const App = (() => {
     return `${year}-${month}-${day}`;
   }
 
+  function formatFriendlyDate(date) {
+    try {
+      const sameYear = date.getFullYear() === new Date().getFullYear();
+      return date.toLocaleDateString(undefined, {
+        weekday: "short",
+        month: "short",
+        day: "numeric",
+        ...(sameYear ? {} : { year: "numeric" }),
+      });
+    } catch {
+      return formatYMD(date);
+    }
+  }
+
   function daysBetween(start, end) {
-    return Math.floor((end.getTime() - start.getTime()) / 86400000);
+    // Round, not floor: a day that is 23 or 25 hours long still counts as one day.
+    return Math.round((end.getTime() - start.getTime()) / 86400000);
   }
 
   function clampDay(year, monthIndex, day) {
@@ -1251,22 +1323,29 @@ const App = (() => {
     return new Date(target.getFullYear(), target.getMonth(), clampedDay);
   }
 
+  function addDays(date, days) {
+    // Calendar days, not 24-hour blocks, so clock changes never shift the date.
+    return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
+  }
+
+  // The nth repeat is always counted from the original date. Stepping from the last result
+  // made a 31st payday turn into the 28th after February and stay there.
+  function nthOccurrence(start, type, step, n) {
+    if (type === "monthly") return addMonthsClamped(start, step * n);
+    const weeks = type === "biweekly" ? step * 2 : step;
+    return addDays(start, weeks * 7 * n);
+  }
+
   function resolveRecurringDate(anchorDate, type, interval, afterDate) {
     if (!anchorDate) return null;
     const anchor = parseYMD(anchorDate);
     if (!anchor) return null;
     const baseInterval = Math.max(1, Number(interval) || 1);
-    let current = anchor;
-    let guard = 0;
-    while (current <= afterDate && guard < 1000) {
-      if (type === "monthly") current = addMonthsClamped(current, baseInterval);
-      else {
-        const weeks = type === "biweekly" ? baseInterval * 2 : baseInterval;
-        current = new Date(current.getTime() + weeks * 7 * 86400000);
-      }
-      guard += 1;
+    for (let n = 0; n < 5000; n += 1) {
+      const current = nthOccurrence(anchor, type, baseInterval, n);
+      if (current > afterDate) return current;
     }
-    return guard >= 1000 ? null : current;
+    return null;
   }
 
   function getNextPayday(state) {
@@ -1287,16 +1366,10 @@ const App = (() => {
       if (due >= rangeStart && due < rangeEnd) occurrences.push(due);
       return occurrences;
     }
-    let current = due;
-    let guard = 0;
-    while (current < rangeEnd && guard < 1000) {
+    for (let n = 0; n < 5000; n += 1) {
+      const current = nthOccurrence(due, recurring, 1, n);
+      if (current >= rangeEnd) break;
       if (current >= rangeStart) occurrences.push(current);
-      if (recurring === "monthly") current = addMonthsClamped(current, 1);
-      else {
-        const weeks = recurring === "biweekly" ? 2 : 1;
-        current = new Date(current.getTime() + weeks * 7 * 86400000);
-      }
-      guard += 1;
     }
     return occurrences;
   }
@@ -1405,11 +1478,20 @@ const App = (() => {
     return { total, missingRates, missingCode };
   }
 
+  function negativeAmountWarning() {
+    const bad = [...document.querySelectorAll('#app-screen input[type="number"]')].some(
+      (input) => !input.closest("[hidden]") && Number(input.value) < 0,
+    );
+    return bad ? "An amount has a minus sign, so it's counted as 0. Remove the minus to use it." : "";
+  }
+
   function calculate(state) {
     const today = toLocalMidnight(new Date());
     const payday = getNextPayday(state);
     const displayCurrency = state.displayCurrency || "USD";
     const errors = [];
+    const negativeNote = negativeAmountWarning();
+    if (negativeNote) errors.push(negativeNote);
     if (Number(state.currentBalance) < 0) errors.push("Cash on hand must be 0 or more.");
     if (Number(state.savingsGoal) < 0) errors.push("Savings goal must be 0 or more.");
     for (const item of state.incomes) {
@@ -1468,6 +1550,8 @@ const App = (() => {
     const month = nextCalendarMonth();
     const displayCurrency = state.displayCurrency || "USD";
     const errors = [];
+    const negativeNote = negativeAmountWarning();
+    if (negativeNote) errors.push(negativeNote);
     const previewIncomes = state.previewIncomes || [];
     const previewExpenses = state.previewExpenses || [];
     const bills = includedPreviewExpenses(state).map((expense) => ({
@@ -1683,11 +1767,9 @@ const App = (() => {
     const dateLabel = isIncome ? "Pay date" : "Due date";
     const showGroups = kind === "expense" || kind === "preview-expense";
     const orderButtons = showGroups
-      ? `<span class="bill-order-actions">
-          <button type="button" data-action="move-bill-up" data-kind="${kind}" data-index="${index}" aria-label="Move up" ${orderMeta?.first ? "disabled" : ""}>↑</button>
-          <button type="button" data-action="move-bill-down" data-kind="${kind}" data-index="${index}" aria-label="Move down" ${orderMeta?.last ? "disabled" : ""}>↓</button>
-        </span>`
+      ? `<button type="button" class="drag-handle bill-drag-handle" aria-label="Drag to reorder" title="Drag to reorder">⋮⋮</button>`
       : "";
+    if (showGroups) card.dataset.billId = item.id;
     card.innerHTML = `
       <div class="bill-header">
         <label class="sr-only" for="${nameId}">${isIncome ? "Income name" : "Bill name"}</label>
@@ -1746,24 +1828,20 @@ const App = (() => {
       header.className = "bill-group-header";
       header.innerHTML = `<h3 class="bill-group-title">${escapeHtml(section.name)}</h3>`;
       block.appendChild(header);
+      const grid = document.createElement("div");
+      grid.className = "bills-grid";
+      grid.dataset.groupId = section.id || "";
+      grid.dataset.kind = kind;
       if (section.entries.length === 0) {
         const empty = document.createElement("div");
         empty.className = "bill-group-empty";
-        empty.textContent = "No bills in this group yet. Pick this group on a bill card.";
-        block.appendChild(empty);
-      } else {
-        const grid = document.createElement("div");
-        grid.className = "bills-grid";
-        section.entries.forEach((entry, pos) => {
-          grid.appendChild(
-            buildBillCard(kind, entry.item, entry.index, {
-              first: pos === 0,
-              last: pos === section.entries.length - 1,
-            }),
-          );
-        });
-        block.appendChild(grid);
+        empty.textContent = "No bills in this group yet. Drag one here, or pick this group on a bill card.";
+        grid.appendChild(empty);
       }
+      section.entries.forEach((entry) => {
+        grid.appendChild(buildBillCard(kind, entry.item, entry.index));
+      });
+      block.appendChild(grid);
       body.appendChild(block);
     });
   }
@@ -1831,7 +1909,7 @@ const App = (() => {
 
   function renderRatesStatus() {
     const mixed = needsRates(budget);
-    if (!mixed && ratesState.status !== "error") {
+    if (!mixed) {
       els.ratesStatus.hidden = true;
       els.ratesStatus.textContent = "";
       return;
@@ -2036,8 +2114,11 @@ const App = (() => {
       els.daysRemainingLabel.textContent = "Days remaining";
       els.paydayBoxLabel.textContent = "Next payday";
       els.daysRemaining.textContent = result.payday ? String(result.daysRemaining) : "--";
-      els.paydayLabel.textContent = result.payday ? formatYMD(result.payday) : "--";
-      els.paydayIn.textContent = result.payday ? `Payday in ${result.daysRemaining} days` : "";
+      els.paydayLabel.textContent = result.payday ? formatFriendlyDate(result.payday) : "--";
+      els.paydayLabel.title = result.payday ? formatYMD(result.payday) : "";
+      els.paydayIn.textContent = result.payday
+        ? `Payday in ${result.daysRemaining} day${result.daysRemaining === 1 ? "" : "s"}`
+        : "";
     }
     els.leftover.textContent = formatMoney(result.leftover, display);
     if (els.leftoverBox) {
@@ -2112,7 +2193,12 @@ const App = (() => {
     renderPreviewCategorySpend(result.categorySpend);
   }
 
+  let saveInFlight = false;
+  let saveQueued = false;
+  let unsavedChanges = false;
+
   function scheduleSave() {
+    unsavedChanges = true;
     if (!saveErrorActive) showSaveSaving();
     else setStatus("Saving…", "muted");
     clearTimeout(saveTimer);
@@ -2122,16 +2208,52 @@ const App = (() => {
   }
 
   async function saveBudget() {
+    // One save at a time, so an older save can never land after a newer one and undo it.
+    if (saveInFlight) {
+      saveQueued = true;
+      return;
+    }
+    clearTimeout(saveTimer);
     readForm();
     renderResults();
     if (!saveErrorActive) showSaveSaving();
+    saveInFlight = true;
+    unsavedChanges = false;
     try {
       await api("/api/budget", { method: "PUT", body: JSON.stringify(budget) });
       showSaveSuccess();
       showAppError("");
     } catch (error) {
+      unsavedChanges = true;
       showSaveError("Could not save");
       showAppError(error.message);
+    } finally {
+      saveInFlight = false;
+      if (saveQueued) {
+        saveQueued = false;
+        void saveBudget();
+      }
+    }
+  }
+
+  // If the tab is closed or hidden before the 0.7 s save timer fires, send the save anyway.
+  function flushSaveOnLeave() {
+    if (!unsavedChanges || els.appScreen.hidden) return;
+    clearTimeout(saveTimer);
+    try {
+      readForm();
+      unsavedChanges = false;
+      fetch("/api/budget", {
+        method: "PUT",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(budget),
+        keepalive: true,
+      }).catch(() => {
+        unsavedChanges = true;
+      });
+    } catch {
+      unsavedChanges = true;
     }
   }
 
@@ -2410,10 +2532,10 @@ const App = (() => {
       const item = document.createElement("li");
       item.className = "arrange-item";
       item.dataset.groupId = id;
-      item.draggable = true;
+      item.dataset.sort = "group";
       const billCount = bucket.entries.length + (previewBucket?.entries.length || 0);
       item.innerHTML = `
-        <span class="arrange-handle" aria-hidden="true">⋮⋮</span>
+        <button type="button" class="arrange-handle drag-handle" aria-label="Drag to reorder" title="Drag to reorder">⋮⋮</button>
         <span class="arrange-item-main">
           <span class="arrange-item-name">
             <input type="text" maxlength="32" data-action="rename-group" data-group-id="${escapeHtml(id)}" value="${escapeHtml(group.name)}" aria-label="Group name" />
@@ -2421,8 +2543,6 @@ const App = (() => {
           <span class="muted">${billCount} bill${billCount === 1 ? "" : "s"}</span>
         </span>
         <span class="arrange-item-actions">
-          <button type="button" data-action="move-group-up" data-group-id="${escapeHtml(id)}" aria-label="Move group up" ${index === 0 ? "disabled" : ""}>↑</button>
-          <button type="button" data-action="move-group-down" data-group-id="${escapeHtml(id)}" aria-label="Move group down" ${index === budget.billGroupOrder.length - 1 ? "disabled" : ""}>↓</button>
           <button type="button" class="ghost" data-action="delete-group" data-group-id="${escapeHtml(id)}" aria-label="Delete group">Delete</button>
         </span>
       `;
@@ -2430,10 +2550,11 @@ const App = (() => {
       nested.className = "groups-nested";
       nested.dataset.groupId = id;
       if (!bucket.entries.length) {
-        const note = document.createElement("p");
+        const note = document.createElement("li");
         note.className = "group-empty-note";
-        note.textContent = "Empty — assign bills to this group on a bill card.";
-        item.appendChild(note);
+        note.textContent = "Empty — drag a bill here.";
+        nested.appendChild(note);
+        item.appendChild(nested);
       } else {
         bucket.entries.forEach((entry, pos) => {
           const bill = document.createElement("li");
@@ -2441,15 +2562,10 @@ const App = (() => {
           bill.dataset.billId = entry.item.id;
           bill.dataset.billIndex = String(entry.index);
           bill.dataset.groupId = id;
-          bill.draggable = true;
           bill.innerHTML = `
-            <span class="arrange-handle" aria-hidden="true">⋮⋮</span>
+            <button type="button" class="arrange-handle drag-handle" aria-label="Drag to reorder" title="Drag to reorder">⋮⋮</button>
             <span class="arrange-item-main">
               <span class="arrange-item-name">${escapeHtml(entry.item.name || "Unnamed bill")}</span>
-            </span>
-            <span class="arrange-item-actions">
-              <button type="button" data-action="move-bill-up" data-kind="expense" data-index="${entry.index}" aria-label="Move bill up" ${pos === 0 ? "disabled" : ""}>↑</button>
-              <button type="button" data-action="move-bill-down" data-kind="expense" data-index="${entry.index}" aria-label="Move bill down" ${pos === bucket.entries.length - 1 ? "disabled" : ""}>↓</button>
             </span>
           `;
           nested.appendChild(bill);
@@ -2462,7 +2578,6 @@ const App = (() => {
       const item = document.createElement("li");
       item.className = "arrange-item";
       item.dataset.groupId = "";
-      item.draggable = false;
       item.innerHTML = `
         <span class="arrange-handle" aria-hidden="true"></span>
         <span class="arrange-item-main">
@@ -2479,15 +2594,10 @@ const App = (() => {
         bill.dataset.billId = entry.item.id;
         bill.dataset.billIndex = String(entry.index);
         bill.dataset.groupId = "";
-        bill.draggable = true;
         bill.innerHTML = `
-          <span class="arrange-handle" aria-hidden="true">⋮⋮</span>
+          <button type="button" class="arrange-handle drag-handle" aria-label="Drag to reorder" title="Drag to reorder">⋮⋮</button>
           <span class="arrange-item-main">
             <span class="arrange-item-name">${escapeHtml(entry.item.name || "Unnamed bill")}</span>
-          </span>
-          <span class="arrange-item-actions">
-            <button type="button" data-action="move-bill-up" data-kind="expense" data-index="${entry.index}" aria-label="Move bill up" ${pos === 0 ? "disabled" : ""}>↑</button>
-            <button type="button" data-action="move-bill-down" data-kind="expense" data-index="${entry.index}" aria-label="Move bill down" ${pos === ungrouped.entries.length - 1 ? "disabled" : ""}>↓</button>
           </span>
         `;
         nested.appendChild(bill);
@@ -2638,6 +2748,203 @@ const App = (() => {
     });
   }
 
+  // Drag-to-reorder for mouse and touch. Press the handle, the item floats under the pointer,
+  // the others slide out of the way, and onDrop gets the new order once you let go.
+  function makeSortable(root, options) {
+    const { itemSelector, listSelector, handleSelector = ".drag-handle", keyOf, onDrop, makeGhost } = options;
+    let drag = null;
+
+    function scrollParentOf(node) {
+      let el = node.parentElement;
+      while (el && el !== document.body) {
+        const style = getComputedStyle(el);
+        if (/(auto|scroll)/.test(style.overflowY) && el.scrollHeight > el.clientHeight) return el;
+        el = el.parentElement;
+      }
+      return null;
+    }
+
+    function rectsOf(list) {
+      const map = new Map();
+      list.querySelectorAll(":scope > " + itemSelector).forEach((node) => {
+        map.set(node, node.getBoundingClientRect());
+      });
+      return map;
+    }
+
+    function animateFrom(before) {
+      before.forEach((oldRect, node) => {
+        if (node === drag.item) return;
+        const newRect = node.getBoundingClientRect();
+        const dx = oldRect.left - newRect.left;
+        const dy = oldRect.top - newRect.top;
+        if (!dx && !dy) return;
+        node.style.transition = "none";
+        node.style.transform = `translate(${dx}px, ${dy}px)`;
+        requestAnimationFrame(() => {
+          node.style.transition = "transform 180ms ease";
+          node.style.transform = "";
+        });
+      });
+    }
+
+    function placeholderMove(clientX, clientY) {
+      drag.ghost.style.visibility = "hidden";
+      const under = document.elementFromPoint(clientX, clientY);
+      drag.ghost.style.visibility = "";
+      const list = under?.closest(listSelector);
+      if (!list || !root.contains(list)) return;
+      const siblings = [...list.querySelectorAll(":scope > " + itemSelector)].filter((n) => n !== drag.item);
+      let before = null;
+      for (const node of siblings) {
+        const rect = node.getBoundingClientRect();
+        const sameRow = clientY >= rect.top && clientY <= rect.bottom;
+        const isBefore = sameRow ? clientX < rect.left + rect.width / 2 : clientY < rect.top + rect.height / 2;
+        if (isBefore) {
+          before = node;
+          break;
+        }
+      }
+      if (drag.item.parentElement === list && drag.item.nextElementSibling === before) return;
+      if (!before && drag.item.parentElement === list && !siblings.some((n) => n.compareDocumentPosition(drag.item) & Node.DOCUMENT_POSITION_PRECEDING)) {
+        return;
+      }
+      const lists = new Set([list, drag.item.parentElement]);
+      const snapshots = [...lists].map(rectsOf);
+      list.insertBefore(drag.item, before);
+      snapshots.forEach(animateFrom);
+    }
+
+    function onMove(event) {
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      event.preventDefault();
+      drag.lastX = event.clientX;
+      drag.lastY = event.clientY;
+      drag.ghost.style.transform = `translate(${event.clientX - drag.offsetX}px, ${event.clientY - drag.offsetY}px)`;
+      placeholderMove(event.clientX, event.clientY);
+    }
+
+    function autoScroll() {
+      if (!drag) return;
+      const edge = 56;
+      const y = drag.lastY;
+      const box = drag.scroller ? drag.scroller.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+      let step = 0;
+      if (y < box.top + edge) step = -Math.ceil((box.top + edge - y) / 4);
+      else if (y > box.bottom - edge) step = Math.ceil((y - (box.bottom - edge)) / 4);
+      if (step) {
+        if (drag.scroller) drag.scroller.scrollTop += step;
+        else window.scrollBy(0, step);
+        placeholderMove(drag.lastX, drag.lastY);
+      }
+      drag.frame = requestAnimationFrame(autoScroll);
+    }
+
+    function finish(event) {
+      if (!drag || (event && event.pointerId !== drag.pointerId)) return;
+      const { item, ghost, startParent, startNext } = drag;
+      cancelAnimationFrame(drag.frame);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", cancel);
+      const target = item.getBoundingClientRect();
+      ghost.style.transition = "transform 160ms ease, box-shadow 160ms ease";
+      ghost.style.transform = `translate(${target.left}px, ${target.top}px)`;
+      ghost.classList.remove("is-lifted");
+      const moved = item.parentElement !== startParent || item.nextElementSibling !== startNext;
+      const list = item.parentElement;
+      const key = keyOf(item);
+      drag = null;
+      setTimeout(() => {
+        ghost.remove();
+        item.classList.remove("is-drag-placeholder", "is-compact-placeholder");
+        document.body.classList.remove("is-sorting");
+        if (moved) onDrop({ key, list, root });
+      }, 170);
+    }
+
+    function cancel(event) {
+      if (!drag || (event && event.pointerId !== drag.pointerId)) return;
+      drag.startParent.insertBefore(drag.item, drag.startNext);
+      finish(event);
+    }
+
+    root.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0 || drag) return;
+      const handle = event.target.closest(handleSelector);
+      if (!handle || !root.contains(handle)) return;
+      const item = handle.closest(itemSelector);
+      if (!item || !root.contains(item) || !item.parentElement?.matches(listSelector)) return;
+      if (handle.closest(itemSelector) !== item) return;
+      event.preventDefault();
+      let rect = item.getBoundingClientRect();
+      let ghost;
+      let offsetX = event.clientX - rect.left;
+      let offsetY = event.clientY - rect.top;
+      if (makeGhost) {
+        // Big cards get a small floating chip instead of a full copy.
+        ghost = makeGhost(item);
+        ghost.classList.add("drag-ghost", "is-lifted");
+        (item.closest("dialog") || document.body).appendChild(ghost);
+        const box = ghost.getBoundingClientRect();
+        offsetX = Math.min(offsetX, 24);
+        offsetY = box.height / 2;
+        item.classList.add("is-drag-placeholder", "is-compact-placeholder");
+        rect = { left: event.clientX - offsetX, top: event.clientY - offsetY };
+      } else {
+        ghost = item.cloneNode(true);
+        ghost.classList.add("drag-ghost", "is-lifted");
+        ghost.removeAttribute("id");
+        ghost.querySelectorAll("[id]").forEach((node) => node.removeAttribute("id"));
+        ghost.style.width = `${rect.width}px`;
+        ghost.style.height = `${rect.height}px`;
+        (item.closest("dialog") || document.body).appendChild(ghost);
+        item.classList.add("is-drag-placeholder");
+      }
+      ghost.style.transform = `translate(${rect.left}px, ${rect.top}px)`;
+      document.body.classList.add("is-sorting");
+      drag = {
+        item,
+        ghost,
+        pointerId: event.pointerId,
+        offsetX,
+        offsetY,
+        lastX: event.clientX,
+        lastY: event.clientY,
+        startParent: item.parentElement,
+        startNext: item.nextElementSibling,
+        scroller: scrollParentOf(item),
+        frame: 0,
+      };
+      window.addEventListener("pointermove", onMove, { passive: false });
+      window.addEventListener("pointerup", finish);
+      window.addEventListener("pointercancel", cancel);
+      drag.frame = requestAnimationFrame(autoScroll);
+    });
+  }
+
+  // Read the new bill order (and group) straight from the lists on screen after a drag.
+  function applyBillOrderFromDom(kind, lists) {
+    const list = listForKind(kind);
+    const byId = new Map(list.map((row) => [row.id, row]));
+    const next = [];
+    const seen = new Set();
+    lists.forEach((listEl) => {
+      const groupId = listEl.dataset.groupId || "";
+      listEl.querySelectorAll(":scope > [data-bill-id]").forEach((node) => {
+        const row = byId.get(node.dataset.billId);
+        if (!row || seen.has(row.id)) return;
+        seen.add(row.id);
+        next.push({ ...row, groupId });
+      });
+    });
+    list.forEach((row) => {
+      if (!seen.has(row.id)) next.push(row);
+    });
+    if (kind === "preview-expense") budget.previewExpenses = next;
+    else budget.expenses = next;
+  }
+
   function renderArrangeList() {
     const order = ensureCategoryOrder(arrangeType);
     const kind = arrangeType === "income" ? "income" : "expense";
@@ -2647,16 +2954,11 @@ const App = (() => {
       const item = document.createElement("li");
       item.className = "arrange-item";
       item.dataset.catId = id;
-      item.draggable = true;
       item.innerHTML = `
-        <span class="arrange-handle" aria-hidden="true">⋮⋮</span>
+        <button type="button" class="arrange-handle drag-handle" aria-label="Drag to reorder" title="Drag to reorder">⋮⋮</button>
         <span class="arrange-item-main">
           <span class="${categoryChipClass(meta)}" ${categoryStyle(meta)}></span>
           <span class="arrange-item-name">${escapeHtml(meta.name)}</span>
-        </span>
-        <span class="arrange-item-actions">
-          <button type="button" data-action="move-up" data-cat-id="${escapeHtml(id)}" aria-label="Move ${escapeHtml(meta.name)} up" ${index === 0 ? "disabled" : ""}>↑</button>
-          <button type="button" data-action="move-down" data-cat-id="${escapeHtml(id)}" aria-label="Move ${escapeHtml(meta.name)} down" ${index === order.length - 1 ? "disabled" : ""}>↓</button>
         </span>
       `;
       els.arrangeList.appendChild(item);
@@ -2873,6 +3175,8 @@ const App = (() => {
 
   function setView(next) {
     viewMode = next === "preview" ? "preview" : "payday";
+    const viewSwitch = els.tabPayday.closest(".seg-switch");
+    if (viewSwitch) viewSwitch.dataset.mode = viewMode;
     els.tabPayday.classList.toggle("is-active", viewMode === "payday");
     els.tabPreview.classList.toggle("is-active", viewMode === "preview");
     els.tabPayday.setAttribute("aria-selected", viewMode === "payday" ? "true" : "false");
@@ -2993,26 +3297,39 @@ const App = (() => {
     els.tabPreview.addEventListener("click", () => setView("preview"));
     els.showLogin.addEventListener("click", () => setAuthMode("login"));
     els.showRegister.addEventListener("click", () => setAuthMode("register"));
-    els.authForm.addEventListener("submit", async (event) => {
+    document.getElementById("go-to-schedule")?.addEventListener("click", () => {
+      const section = document.getElementById("schedule-section");
+      if (!section) return;
+      section.open = true;
+      section.scrollIntoView({ behavior: "smooth", block: "start" });
+      const field = section.querySelector("input, select");
+      setTimeout(() => field?.focus({ preventScroll: true }), 350);
+    });
+    window.addEventListener("pagehide", flushSaveOnLeave);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") flushSaveOnLeave();
+    });
+    els.authForm.addEventListener("submit", (event) => {
       event.preventDefault();
-      els.authError.hidden = true;
-      els.authSubmit.disabled = true;
-      try {
-        const path = mode === "login" ? "/api/login" : "/api/register";
-        const data = await api(path, {
-          method: "POST",
-          body: JSON.stringify({
-            email: els.authEmail.value,
-            password: els.authPassword.value,
-          }),
-        });
-        await loadPlanner(data.user.email);
-      } catch (error) {
-        els.authError.hidden = false;
-        els.authError.textContent = error.message;
-      } finally {
-        els.authSubmit.disabled = false;
+      const email = els.authEmail.value;
+      const password = els.authPassword.value;
+      const problem = authProblem(email, password);
+      if (problem) {
+        showAuthError(problem);
+        return;
       }
+      void submitAuth(mode === "login" ? "/api/login" : "/api/register", email, password);
+    });
+    els.authTogglePassword.addEventListener("click", () => {
+      const show = els.authPassword.type === "password";
+      els.authPassword.type = show ? "text" : "password";
+      els.authTogglePassword.textContent = show ? "Hide" : "Show";
+      els.authTogglePassword.setAttribute("aria-pressed", String(show));
+      els.authTogglePassword.setAttribute("aria-label", show ? "Hide password" : "Show password");
+    });
+    els.authDemo.addEventListener("click", () => {
+      setAuthMode("login");
+      void submitAuth("/api/login", DEMO_LOGIN.email, DEMO_LOGIN.password);
     });
 
     [
@@ -3095,10 +3412,17 @@ const App = (() => {
       scheduleSave();
     });
     els.arrangeList.addEventListener("click", handleArrangeListClick);
-    els.arrangeList.addEventListener("dragstart", handleArrangeDragStart);
-    els.arrangeList.addEventListener("dragover", handleArrangeDragOver);
-    els.arrangeList.addEventListener("drop", handleArrangeDrop);
-    els.arrangeList.addEventListener("dragend", handleArrangeDragEnd);
+    makeSortable(els.arrangeList, {
+      itemSelector: ".arrange-item[data-cat-id]",
+      listSelector: "#arrange-list",
+      keyOf: (node) => node.dataset.catId,
+      onDrop: () => {
+        const order = [...els.arrangeList.querySelectorAll(":scope > [data-cat-id]")].map((n) => n.dataset.catId);
+        setOrderListForType(arrangeType, normalizeCategoryOrder(arrangeType, order, customListForType(arrangeType)));
+        renderArrangeList();
+        scheduleSave();
+      },
+    });
     if (els.groupsAdd) {
       els.groupsAdd.addEventListener("click", () => {
         const name = window.prompt("Group name", "Home");
@@ -3125,10 +3449,27 @@ const App = (() => {
       els.groupsList.addEventListener("click", handleGroupsListClick);
       els.groupsList.addEventListener("input", handleGroupsListInput);
       els.groupsList.addEventListener("change", handleGroupsListChange);
-      els.groupsList.addEventListener("dragstart", handleGroupsDragStart);
-      els.groupsList.addEventListener("dragover", handleGroupsDragOver);
-      els.groupsList.addEventListener("drop", handleGroupsDrop);
-      els.groupsList.addEventListener("dragend", handleGroupsDragEnd);
+      makeSortable(els.groupsList, {
+        itemSelector: '.arrange-item[data-sort="group"]',
+        listSelector: "#groups-list",
+        keyOf: (node) => node.dataset.groupId,
+        onDrop: () => {
+          const order = [...els.groupsList.querySelectorAll(':scope > [data-sort="group"]')].map((n) => n.dataset.groupId);
+          budget.billGroupOrder = normalizeBillGroupOrder(order, ensureBillGroups());
+          renderGroupsList();
+          scheduleSave();
+        },
+      });
+      makeSortable(els.groupsList, {
+        itemSelector: ".arrange-item[data-bill-id]",
+        listSelector: ".groups-nested",
+        keyOf: (node) => node.dataset.billId,
+        onDrop: () => {
+          applyBillOrderFromDom("expense", els.groupsList.querySelectorAll(".groups-nested"));
+          renderGroupsList();
+          scheduleSave();
+        },
+      });
     }
     els.categoryForm.addEventListener("submit", (event) => {
       event.preventDefault();
@@ -3178,6 +3519,36 @@ const App = (() => {
     els.incomesBody.addEventListener("input", handleItemEvent);
     els.incomesBody.addEventListener("change", handleItemEvent);
     els.incomesBody.addEventListener("click", handleItemEvent);
+    [
+      ["expense", els.expensesBody],
+      ["preview-expense", els.previewExpensesBody],
+    ].forEach(([kind, body]) => {
+      if (!body) return;
+      makeSortable(body, {
+        itemSelector: ".bill-card[data-bill-id]",
+        listSelector: ".bills-grid",
+        makeGhost: (card) => {
+          const row = listForKind(kind).find((entry) => entry.id === card.dataset.billId);
+          const chip = document.createElement("div");
+          chip.className = "drag-chip";
+          chip.style.setProperty("--cat", getComputedStyle(card).borderLeftColor);
+          const name = document.createElement("strong");
+          name.textContent = row?.name || "Unnamed bill";
+          const amount = document.createElement("span");
+          amount.textContent = row ? formatMoney(Number(row.amount) || 0, row.currency || budget.displayCurrency) : "";
+          chip.append(name, amount);
+          return chip;
+        },
+        keyOf: (node) => node.dataset.billId,
+        onDrop: () => {
+          applyBillOrderFromDom(kind, body.querySelectorAll(".bills-grid"));
+          renderList(kind);
+          if (kind === "expense") renderPreviewBills();
+          renderResults();
+          scheduleSave();
+        },
+      });
+    });
     els.expensesBody.addEventListener("input", handleItemEvent);
     els.expensesBody.addEventListener("change", handleItemEvent);
     els.expensesBody.addEventListener("click", handleItemEvent);
