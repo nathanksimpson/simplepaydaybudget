@@ -16,3 +16,5 @@ Shows how much you can safely spend today. Cloudflare Worker + D1 database.
 Run locally: put `SESSION_SECRET="..."` in `.dev.vars`, then `npm run dev`.
 
 New database tables and columns are added automatically on the first request. Nothing existing is changed or removed, so an older version can be put back safely.
+
+Pushing to `main` deploys to Cloudflare automatically. The first one-page version is in the `old-one-page-app` branch.
