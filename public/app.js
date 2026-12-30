@@ -5,6 +5,7 @@ import { makeSortable } from "./sortable.js";
 import { parseAlert } from "./alerts.js";
 import { makeSorter, monthSummary, repeats } from "./sorting.js";
 import { matchBills } from "./matching.js";
+import qrcode from "./qrcode.js";
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -20,6 +21,8 @@ let rates = null;
 let ratesFailed = false;
 let screen = "today";
 let email = "";
+let me = {}; // what this account has switched on: twoStep, hasRecovery, admin
+let security = null; // devices and invites, loaded when Settings opens
 let demo = null;
 let authMode = "login";
 let method = remembered("paydayMethod") || "account";
@@ -87,7 +90,7 @@ async function api(path, method = "GET", body) {
     response = await send();
   }
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw Object.assign(new Error(data.error || "Couldn't reach Payday. Check your connection."), { status: response.status });
+  if (!response.ok) throw Object.assign(new Error(data.error || "Couldn't reach Payday. Check your connection."), { status: response.status, needsCode: data.needsCode });
   return data;
 }
 // The sample budget lives only in this tab, so visitors never see each other's changes.
@@ -102,6 +105,7 @@ function demoApi(fullPath, method, body) {
   if (path === "/api/budget" && method === "PUT") { demo[new URLSearchParams(fullPath.split("?")[1]).get("budget") || "main"].budget = cleanBudget(body); return { ok: true }; }
   if (body?.moveTo && body.moveTo !== budgetId) demo[body.moveTo].spending = [body, ...demo[body.moveTo].spending].sort((a, b) => b.spentAt.localeCompare(a.spentAt));
   if (path === "/api/spending" && method === "POST") return { item: { ...body, id: newId(), source: "typed" }, balanceSetAt: budget.balanceSetAt };
+  if (path === "/api/security" || path === "/api/recovery-code" || path.startsWith("/api/two-step")) throw new Error("Create an account to use this.");
   if (path === "/api/alert-key") throw new Error("Create an account to connect a phone.");
   return { ok: true };
 }
@@ -255,6 +259,7 @@ function draw() {
 }
 function go(next) {
   screen = next;
+  if (next === "settings") loadSecurity();
   render();
   scrollTo(0, 0);
 }
@@ -297,6 +302,7 @@ function renderToday() {
 
   const undated = budget.expenses.filter((b) => !b.dueDate);
   const notes = [
+    !demo && !me.hasRecovery && remembered("paydayRecoveryLater") !== email ? `<div class="ask"><p><strong>Save a recovery code.</strong> It's the only way back in if you forget your password.</p><div class="actions"><button class="primary" data-act="recovery">Get my code</button><button class="secondary" data-act="recovery-later">Later</button></div></div>` : "",
     undated.length ? `<div class="ask"><p><strong>${undated.length === 1 ? `${esc(undated[0].name || "One bill")} has no date` : `${undated.length} bills have no date`}</strong>, so ${undated.length === 1 ? "it isn't" : "they aren't"} counted and today's number may be too high.</p><div class="actions"><button class="secondary" data-act="${undated.length === 1 ? "edit-bill" : "go-bills"}" data-id="${esc(undated[0].id)}">Add ${undated.length === 1 ? "a date" : "dates"}</button></div></div>` : "",
     ...askBills.slice(0, 3).map(({ item, bill }) => {
       const same = item.amount === bill.amount;
@@ -625,8 +631,110 @@ function renderSettings() {
     <section class="settings-block"><h2>Categories</h2><div class="actions"><button class="secondary" data-act="cats" data-type="expense">Spending and bill categories</button><button class="secondary" data-act="cats" data-type="income">Income categories</button></div></section>
     <section class="settings-block"><h2>Appearance</h2><div class="segment" role="group" aria-label="Appearance">${[["system", "Match device"], ["light", "Light"], ["dark", "Dark"]].map(([v, l]) => `<button type="button" data-theme-pick="${v}" aria-pressed="${v === theme}">${l}</button>`).join("")}</div></section>
     <section class="settings-block"><h2>Backup</h2><div class="actions"><button class="secondary" data-act="export">Download backup</button><button class="secondary" data-act="import">Restore a backup</button><button class="link danger" data-act="reset">Clear my budget</button></div></section>
-    <section class="settings-block"><h2>Account</h2><div class="actions"><span>${demo ? "Sample budget" : esc(email)}</span>${demo ? "" : `<button class="secondary" data-act="password">Change password</button>`}<button class="secondary" data-act="${demo ? "leave-demo" : "logout"}">${demo ? "Leave sample" : "Log out"}</button></div></section>`;
+    ${demo ? "" : securityHtml()}
+    <section class="settings-block"><h2>Account</h2><div class="actions"><span>${demo ? "Sample budget" : esc(email)}</span><button class="secondary" data-act="${demo ? "leave-demo" : "logout"}">${demo ? "Leave sample" : "Log out"}</button></div></section>`;
 }
+
+// ---------- security ----------
+async function loadSecurity() {
+  if (demo) return;
+  try {
+    security = await api("/api/security");
+    me = security.user;
+    if (screen === "settings") render();
+  } catch (error) {
+    showError(error.message);
+  }
+}
+function ago(time) {
+  const minutes = Math.round((Date.now() - new Date(time)) / 60000);
+  if (minutes < 60) return "In the last hour";
+  if (minutes < 1440) return `${plural(Math.round(minutes / 60), "hour")} ago`;
+  return new Date(time).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+}
+function securityHtml() {
+  const setting = (name, state, on, buttons) => `<div class="setting"><div class="text"><strong>${name}</strong><span class="soft${on ? "" : " bad-text"}">${state}</span></div><div class="actions">${buttons}</div></div>`;
+  const devices = security?.devices || [];
+  return `<section class="settings-block" id="security"><h2>Security</h2>
+    ${setting("Password", "You'll need your current one to change it", true, `<button class="secondary" data-act="password">Change</button>`)}
+    ${setting("Two-step login", me.twoStep ? "On. Logging in needs a code from your app" : "Off. Your password is the only lock", me.twoStep, `<button class="${me.twoStep ? "secondary" : "primary"}" data-act="${me.twoStep ? "two-step-off" : "two-step"}">${me.twoStep ? "Turn off" : "Turn on"}</button>`)}
+    ${setting("Recovery code", me.hasRecovery ? "Saved. Making a new one cancels the old one" : "Not made yet. Without it, a forgotten password locks you out", me.hasRecovery, `<button class="${me.hasRecovery ? "secondary" : "primary"}" data-act="recovery">${me.hasRecovery ? "Make a new one" : "Get my code"}</button>`)}
+    <h3>Where you're logged in</h3>
+    <div>${devices.map((d) => `<div class="row"><span class="text"><span>${esc(d.name)}</span><span class="soft">${d.current ? "This device" : ago(d.seenAt)}</span></span>${d.current ? "" : `<button class="link danger" data-act="device-out" data-id="${esc(d.id)}">Log out</button>`}</div>`).join("") || `<p class="soft">Loading…</p>`}</div>
+    ${devices.length > 2 ? `<div class="actions"><button class="secondary" data-act="devices-out">Log out everywhere else</button></div>` : ""}
+    ${security?.invites ? `<h3>Invites</h3><p class="soft">New people need a code from you to sign up. Each works once, for 14 days.</p>
+      <div>${security.invites.map((i) => `<div class="row"><span class="text"><span>${i.usedBy ? `Used by ${esc(i.usedBy)}` : "Not used yet"}</span><span class="soft">Made ${dateLabel(new Date(i.createdAt))}${i.usedBy ? "" : `, ends ${dateLabel(new Date(i.expiresAt))}`}</span></span>${i.usedBy ? "" : `<button class="link danger" data-act="invite-drop" data-id="${esc(i.id)}">Cancel</button>`}</div>`).join("")}</div>
+      <div class="actions"><button class="secondary" data-act="invite">Make an invite</button></div>` : ""}</section>`;
+}
+const passwordField = (name = "password", label = "Your password", kind = "current-password") => field(label, `<input name="${name}" type="password" autocomplete="${kind}" />`);
+async function copy(text, node) {
+  try { await navigator.clipboard.writeText(text); toast("Copied"); } catch { getSelection().selectAllChildren(node); toast("Selected. Copy it from here."); }
+}
+// Shown once. The server keeps only a scrambled version, so it can't show it again.
+function showRecovery(code, title = "Save your recovery code") {
+  openSheet(`<h2>${title}</h2><p>If you forget your password or lose your phone, this gets you back in. Keep it somewhere other than this phone, like a password manager or on paper.</p>
+    <p class="key big" id="secret-text">${esc(code)}</p><p class="soft">It won't be shown again. Anyone who has it can get into your account.</p>
+    <div class="actions"><button type="button" class="secondary" data-act="copy-secret">Copy</button></div>
+    <label class="check"><input type="checkbox" name="saved" /> I've saved it</label><div class="sheet-foot"><button class="primary">Done</button></div>`, (f) => (f.has("saved") ? undefined : "Save the code first, then tick the box."));
+}
+const securityActions = {
+  "copy-secret": () => copy($("#secret-text").textContent.trim(), $("#secret-text")),
+  "recovery-later": () => { remember("paydayRecoveryLater", email); render(); },
+  recovery: () => openSheet(`<h2>${me.hasRecovery ? "Make a new recovery code?" : "Get your recovery code"}</h2>${me.hasRecovery ? "<p>Your old code will stop working.</p>" : "<p>It lets you set a new password if you forget yours.</p>"}${passwordField()}${foot("Show my code")}`, async (f) => {
+    const { recoveryCode } = await api("/api/recovery-code", "POST", { password: f.get("password") });
+    me.hasRecovery = true;
+    render();
+    showRecovery(recoveryCode);
+  }),
+  "two-step": () => openSheet(`<h2>Turn on two-step login</h2><p>You'll need Google Authenticator, Apple's Passwords app, or another authenticator app. It shows a new 6-digit code every 30 seconds, and you'll type one when you log in.</p>${passwordField()}${foot("Continue")}`, async (f) => {
+    const { secret, link } = await api("/api/two-step/start", "POST", { password: f.get("password") });
+    const qr = qrcode(0, "M");
+    qr.addData(link);
+    qr.make();
+    openSheet(`<h2>Add Payday to your app</h2>
+      <p class="on-phone"><a class="secondary as-button" href="${esc(link)}">Open my authenticator app</a></p>
+      <p><span class="on-phone">Or scan this from another screen.</span><span class="on-computer">Scan this with your phone, in the authenticator app.</span></p>
+      <div class="qr">${qr.createSvgTag({ cellSize: 4, margin: 16, scalable: true })}</div>
+      <details><summary>Type it in instead</summary><p class="soft">Add an account in your app, choose to enter a setup key, and use this.</p><p class="key" id="secret-text">${esc(secret.match(/.{4}/g).join(" "))}</p><button type="button" class="secondary" data-act="copy-secret">Copy</button></details>
+      ${field("6-digit code from the app", `<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" />`)}${foot("Turn on")}`, async (g) => {
+      const { recoveryCode } = await api("/api/two-step/confirm", "POST", { code: g.get("code") });
+      me.twoStep = true;
+      if (recoveryCode) me.hasRecovery = true;
+      render();
+      if (recoveryCode) showRecovery(recoveryCode, "Two-step login is on");
+      else { closeSheet(); toast("Two-step login is on"); }
+    });
+  }),
+  "two-step-off": () => openSheet(`<h2>Turn off two-step login?</h2><p>Your password will be the only lock. You can also remove Payday from your authenticator app.</p>${passwordField()}${foot("Turn off")}`, async (f) => {
+    await api("/api/two-step/off", "POST", { password: f.get("password") });
+    me.twoStep = false;
+    closeSheet();
+    render();
+    toast("Two-step login is off");
+  }),
+  "device-out": (id) => api(`/api/devices/${id}`, "DELETE").then(() => { toast("Device logged out"); return loadSecurity(); }).catch((error) => showError(error.message)),
+  "devices-out": () => api("/api/devices", "DELETE").then(() => { toast("Logged out everywhere else"); return loadSecurity(); }).catch((error) => showError(error.message)),
+  invite: async () => {
+    try {
+      const { code } = await api("/api/invites", "POST");
+      // The code sits after the #, a part of the address that browsers never send to servers.
+      openSheet(`<h2>Your invite</h2><p>Send this link to one person. It works once, for 14 days.</p><p class="key" id="secret-text">${esc(`${location.origin}/#invite=${code}`)}</p><p class="soft">It won't be shown again, but you can always make another.</p><div class="sheet-foot"><button type="button" class="secondary" data-act="copy-secret">Copy link</button><button class="primary">Done</button></div>`, () => {});
+      loadSecurity();
+    } catch (error) { toast(error.message); }
+  },
+  "invite-drop": (id) => api(`/api/invites/${id}`, "DELETE").then(loadSecurity).catch((error) => showError(error.message)),
+  forgot: () => {
+    openSheet(`<h2>Set a new password</h2><p>You'll need the recovery code you saved from Settings.</p>
+      ${field("Email", `<input name="email" type="email" autocomplete="username" value="${esc($("#auth-form").email.value)}" />`)}
+      ${field("Recovery code", `<input name="recovery" autocomplete="off" autocapitalize="characters" spellcheck="false" />`)}
+      ${passwordField("next", "New password", "new-password")}
+      <p class="soft">This logs out all your devices and turns off two-step login.</p>${foot("Set password")}`, async (f) => {
+      const { user, recoveryCode } = await api("/api/recover", "POST", { email: f.get("email"), recovery: f.get("recovery"), next: f.get("next") });
+      await enter(user);
+      showRecovery(recoveryCode, "Password changed. Here's your new recovery code");
+    });
+  },
+};
 
 // ---------- sheets (the pop-up forms) ----------
 function openSheet(html, onSubmit) {
@@ -924,7 +1032,7 @@ const actions = {
       <p class="soft">Your other devices will be logged out.</p>${foot("Change password")}`, (f) => {
       if (!f.get("current")) return "Enter your current password.";
       if (f.get("next").length < 8) return "Use at least 8 characters for your new password.";
-      return api("/api/password", "POST", { current: f.get("current"), next: f.get("next") }).then(() => { closeSheet(); toast("Password changed"); });
+      return api("/api/password", "POST", { current: f.get("current"), next: f.get("next") }).then(() => { closeSheet(); toast("Password changed"); loadSecurity(); });
     });
   },
   "all-spending": () => { showAllSpending = true; render(); },
@@ -1031,7 +1139,7 @@ document.addEventListener("click", (e) => {
   const target = e.target.closest("[data-act], [data-screen], [data-method], [data-theme-pick], [data-auth]");
   if (!target) return;
   const d = target.dataset;
-  if (d.act) actions[d.act](d.id, target);
+  if (d.act) (actions[d.act] || securityActions[d.act])(d.id, target);
   else if (d.screen) go(d.screen);
   else if (d.method) { method = d.method; remember("paydayMethod", method); $$("[data-method]").forEach((b) => b.setAttribute("aria-pressed", String(b === target))); }
   else if (d.themePick) { remember("paydayTheme", d.themePick); applyTheme(); render(); }
@@ -1161,6 +1269,9 @@ function setAuth(mode) {
   authMode = mode;
   $$("[data-auth]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.auth === mode)));
   $("#auth-submit").textContent = mode === "login" ? "Log in" : "Create account";
+  $$("[data-only]").forEach((node) => { node.hidden = node.dataset.only !== mode; });
+  $("#code-field").hidden = true;
+  $("#auth-form").code.value = "";
   $("#auth-form").password.autocomplete = mode === "login" ? "current-password" : "new-password";
   authError("");
 }
@@ -1174,10 +1285,18 @@ async function submitAuth(f) {
   button.textContent = authMode === "login" ? "Logging in…" : "Creating account…";
   authError("");
   try {
-    const { user } = await api(authMode === "login" ? "/api/login" : "/api/register", "POST", { email: f.get("email"), password: f.get("password") });
+    const { user } = await api(authMode === "login" ? "/api/login" : "/api/register", "POST", { email: f.get("email"), password: f.get("password"), ...(authMode === "login" ? { code: f.get("code") } : { invite: f.get("invite") }) });
     $("#auth-form").reset();
-    await enter(user.email);
+    history.replaceState(null, "", location.pathname); // an invite link has done its job
+    await enter(user);
   } catch (error) {
+    if (error.needsCode) {
+      const first = $("#code-field").hidden;
+      $("#code-field").hidden = false;
+      $("#auth-form").code.value = "";
+      $("#auth-form").code.focus();
+      if (first) { button.textContent = label; button.disabled = false; return authError(""); }
+    }
     authError(error instanceof TypeError ? "Can't reach Payday. Check your connection and try again." : error.message);
   }
   button.textContent = label;
@@ -1194,8 +1313,9 @@ $("#try-demo").onclick = () => {
   render();
   loadRates();
 };
-async function enter(userEmail) {
-  email = userEmail;
+async function enter(user) {
+  me = user;
+  email = user.email;
   await load();
   $("#auth").hidden = true;
   $("#app").hidden = false;
@@ -1207,9 +1327,11 @@ async function enter(userEmail) {
   $("#auth-strip").innerHTML = heights.map((h, i) => `<span class="stub${i === 0 ? " today" : i === 15 ? " payday" : ""}">${h ? `<i style="height:${h}%"></i>` : ""}<b></b></span>`).join("");
   try {
     const { user } = await api("/api/me");
-    await enter(user.email);
+    await enter(user);
   } catch (error) {
     $("#auth").hidden = false;
+    const invite = location.hash.match(/^#invite=([\w-]+)/)?.[1];
+    if (invite) { setAuth("register"); $("#auth-form").invite.value = invite; }
     if (error.status !== 401) authError(error.message);
   }
 })();

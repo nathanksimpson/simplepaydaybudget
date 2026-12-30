@@ -1,54 +1,37 @@
 // Runs the real server against a small stand-in for Cloudflare's database.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { DatabaseSync } from "node:sqlite";
+import { fakeD1, newDb } from "./fake-d1.mjs";
+globalThis.fetch = async () => new Response(""); // no internet in tests
 
-function fakeD1(db, hooks = {}) {
-  const run = (sql, args, how) => {
-    hooks.count = (hooks.count || 0) + 1;
-    if (hooks.fail?.(sql)) throw new Error("D1_ERROR: Network connection lost.");
-    if (sql.split(/\bUNION\b/i).length > 5) throw new Error("D1_ERROR: too many terms in compound SELECT");
-    const s = db.prepare(sql);
-    if (how === "first") return s.get(...args) ?? null;
-    if (how === "all") return { results: s.all(...args) };
-    return { meta: { changes: Number(s.run(...args).changes) } };
-  };
-  const statement = (sql, args = []) => ({
-    bind: (...next) => statement(sql, next),
-    first: async () => run(sql, args, "first"),
-    all: async () => run(sql, args, "all"),
-    run: async () => run(sql, args, "run"),
-  });
-  return { prepare: (sql) => statement(sql), batch: async (list) => Promise.all(list.map((s) => s.run())) };
-}
 // A fresh import is a fresh copy of the Worker, like a cold start.
 let copy = 0;
 const freshWorker = async () => (await import(`../server/index.js?copy=${(copy += 1)}`)).default;
 const post = (path, body) => new Request(`https://payday.test${path}`, { method: "POST", body: JSON.stringify(body) });
 const who = { email: "a@example.com", password: "password123" };
-const env = (db, hooks) => ({ DB: fakeD1(db, hooks), SESSION_SECRET: "x", SEED_DEMO_USER: "true" });
+const env = (db, hooks) => ({ DB: fakeD1(db, hooks), SESSION_SECRET: "x", OPEN_SIGNUPS: "true" });
 
 test("a cold start logs in with only a few database trips", async () => {
-  const db = new DatabaseSync(":memory:");
+  const db = newDb();
   assert.equal((await (await freshWorker()).fetch(post("/api/register", who), env(db))).status, 201);
   const hooks = {};
   assert.equal((await (await freshWorker()).fetch(post("/api/login", who), env(db, hooks))).status, 200);
-  assert.ok(hooks.count <= 4, `used ${hooks.count}`);
+  assert.ok(hooks.count <= 6, `used ${hooks.count}`);
 });
 test("a hiccup in a setup step can't break logging in once setup is done", async () => {
-  const db = new DatabaseSync(":memory:");
+  const db = newDb();
   await (await freshWorker()).fetch(post("/api/register", who), env(db));
   const hooks = { fail: (sql) => /ALTER|CREATE/.test(sql) };
   assert.equal((await (await freshWorker()).fetch(post("/api/login", who), env(db, hooks))).status, 200);
 });
 test("setup that stops halfway finishes on the next try", async () => {
-  const db = new DatabaseSync(":memory:");
+  const db = newDb();
   const worker = await freshWorker();
   assert.equal((await worker.fetch(post("/api/register", who), env(db, { fail: (sql) => sql.includes("card_closing_day") }))).status, 500);
   assert.equal((await worker.fetch(post("/api/register", who), env(db))).status, 201);
 });
 test("changing the password checks the old one and logs out other devices", async () => {
-  const db = new DatabaseSync(":memory:");
+  const db = newDb();
   const worker = await freshWorker();
   const cookie = (r) => r.headers.get("set-cookie").split(";")[0];
   const phone = cookie(await worker.fetch(post("/api/register", who), env(db)));
@@ -64,7 +47,7 @@ test("changing the password checks the old one and logs out other devices", asyn
   assert.equal((await worker.fetch(post("/api/login", { ...who, password: "newpassword1" }), env(db))).status, 200);
 });
 test("extra budgets are separate, private, and leave the first one alone", async () => {
-  const db = new DatabaseSync(":memory:");
+  const db = newDb();
   const worker = await freshWorker();
   const join = async (email) => (await worker.fetch(post("/api/register", { ...who, email }), env(db))).headers.get("set-cookie").split(";")[0];
   const me = await join("me@example.com");

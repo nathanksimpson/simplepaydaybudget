@@ -9,14 +9,17 @@ Shows how much you can safely spend today. Cloudflare Worker + D1 database.
 | `public/data.js` | Shape of a saved budget, categories, backups, sample data |
 | `public/alerts.js` | Reads Hana payment alerts (used by the page and the server) |
 | `public/matching.js` | Spots purchases that pay a listed bill |
+| `public/qrcode.js` | Draws QR codes ([qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator), MIT) |
+| `public/_headers` | Browser protections |
 | `public/sorting.js` | Sorts spending into categories, finds repeat purchases |
 | `public/sortable.js` | Drag to reorder |
-| `server/index.js` | Accounts and budget saving |
+| `server/index.js` | Sends each request to the right place, saves budgets |
+| `server/auth.js` | Logging in, lockouts, two-step, recovery codes, devices, invites |
 | `server/budgets.js` | Extra budgets on one account |
 | `server/spending.js` | Spending log, phone keys, `POST /api/alerts` |
 | `test/` | `npm test` checks the maths and the alert reader |
 
-Run locally: put `SESSION_SECRET="..."` in `.dev.vars`, then `npm run dev`.
+Run locally: put `SESSION_SECRET="..."` and `OPEN_SIGNUPS="true"` in `.dev.vars`, then `npm run dev`.
 
 New database tables and columns are added automatically on the first request. Nothing existing is changed or removed, so an older version can be put back safely.
 

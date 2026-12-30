@@ -11,15 +11,7 @@
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
     <link rel="preload" href="/fonts/archivo.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="/styles.css" />
-    <script>
-      // Runs before the page draws, so dark mode never flashes white.
-      (function () {
-        var choice = "system";
-        try { choice = localStorage.getItem("paydayTheme") || "system"; } catch (e) {}
-        var dark = choice === "dark" || (choice !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
-        document.documentElement.dataset.theme = dark ? "dark" : "light";
-      })();
-    </script>
+    <script src="/theme.js"></script>
   </head>
   <body>
     <main id="auth" class="auth" hidden>
@@ -37,10 +29,13 @@
         <form id="auth-form" novalidate>
           <label class="field"><span>Email</span><input name="email" type="email" autocomplete="username" /></label>
           <label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" /></label>
+          <label class="field" data-only="register" hidden><span>Invite code</span><input name="invite" autocomplete="off" autocapitalize="characters" spellcheck="false" /><small>Ask the person who told you about Payday.</small></label>
+          <label class="field" id="code-field" hidden><span>Code from your authenticator app</span><input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" /><small>Lost your phone? Use your recovery code below.</small></label>
           <label class="check"><input type="checkbox" id="show-password" /> Show password</label>
           <p class="error" id="auth-error" role="alert" hidden></p>
           <button class="primary wide" id="auth-submit">Log in</button>
         </form>
+        <p class="auth-demo" data-only="login"><button type="button" class="link" data-act="forgot">Forgot your password?</button></p>
         <p class="auth-demo">Just looking? <button type="button" class="link" id="try-demo">Try it with sample numbers</button></p>
       </div>
     </main>

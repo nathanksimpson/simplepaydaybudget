@@ -1,83 +1,12 @@
+import { AUTH_COLUMNS, AUTH_SCHEMA, fromAnotherSite, getSessionUser, handleAccount, handlePublicAuth, withProtection } from "./auth.js";
 import { BUDGETS_SCHEMA, MAIN, findBudget, handleBudgets, readExtra, writeExtra } from "./budgets.js";
 import { SPENDING_SCHEMA, handleAlert, handleAlertKey, handleDismissUnread, handleSpending } from "./spending.js";
 var __defProp = Object.defineProperty;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
 
-// src/crypto.ts
-var encoder = new TextEncoder();
-function bytesToHex(bytes) {
-  const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  return [...view].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-__name(bytesToHex, "bytesToHex");
-function hexToBytes(hex) {
-  const clean = hex.replace(/[^0-9a-f]/gi, "");
-  const out = new Uint8Array(clean.length / 2);
-  for (let i = 0; i < out.length; i += 1) {
-    out[i] = Number.parseInt(clean.slice(i * 2, i * 2 + 2), 16);
-  }
-  return out;
-}
-__name(hexToBytes, "hexToBytes");
-async function sha256Hex(value) {
-  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(value));
-  return bytesToHex(digest);
-}
-__name(sha256Hex, "sha256Hex");
 function randomId() {
   return crypto.randomUUID();
 }
-__name(randomId, "randomId");
-function randomToken() {
-  const bytes = crypto.getRandomValues(new Uint8Array(32));
-  return bytesToHex(bytes);
-}
-__name(randomToken, "randomToken");
-async function hashPassword(password) {
-  const salt = crypto.getRandomValues(new Uint8Array(16));
-  const hash = await pbkdf2(password, salt, 1e5);
-  return `pbkdf2:100000:${bytesToHex(salt)}:${bytesToHex(hash)}`;
-}
-__name(hashPassword, "hashPassword");
-async function verifyPassword(password, stored) {
-  const parts = stored.split(":");
-  if (parts.length !== 4 || parts[0] !== "pbkdf2") return false;
-  const iterations = Number(parts[1]);
-  if (!Number.isFinite(iterations) || iterations < 1) return false;
-  const salt = hexToBytes(parts[2]);
-  const expected = hexToBytes(parts[3]);
-  const actual = new Uint8Array(await pbkdf2(password, salt, iterations));
-  return timingSafeEqual(actual, expected);
-}
-__name(verifyPassword, "verifyPassword");
-async function pbkdf2(password, salt, iterations) {
-  const key = await crypto.subtle.importKey("raw", encoder.encode(password), "PBKDF2", false, [
-    "deriveBits"
-  ]);
-  return crypto.subtle.deriveBits(
-    { name: "PBKDF2", hash: "SHA-256", salt, iterations },
-    key,
-    256
-  );
-}
-__name(pbkdf2, "pbkdf2");
-function timingSafeEqual(a, b) {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i += 1) {
-    diff |= a[i] ^ b[i];
-  }
-  return diff === 0;
-}
-__name(timingSafeEqual, "timingSafeEqual");
-function sessionSecret(env, url) {
-  const configured = env.SESSION_SECRET?.trim();
-  if (configured) return configured;
-  const localHost = url.hostname === "127.0.0.1" || url.hostname === "localhost" || url.hostname === "0.0.0.0";
-  if (localHost) return "local-dev-session-secret-not-for-production";
-  throw new Error("SESSION_SECRET is missing");
-}
-__name(sessionSecret, "sessionSecret");
 
 // src/types.ts
 var INCOME_CATEGORIES = [
@@ -148,152 +77,6 @@ function isOneOf(value, allowed) {
   return typeof value === "string" && allowed.includes(value);
 }
 __name(isOneOf, "isOneOf");
-
-// src/auth.ts
-var COOKIE = "payday_session";
-var SESSION_DAYS = 30;
-function cookieHeader(token, requestUrl, clear = false) {
-  const secure = requestUrl.protocol === "https:" ? "; Secure" : "";
-  if (clear) {
-    return `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}`;
-  }
-  return `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_DAYS * 24 * 60 * 60}${secure}`;
-}
-__name(cookieHeader, "cookieHeader");
-function readCookie(request) {
-  const header = request.headers.get("Cookie");
-  if (!header) return null;
-  const parts = header.split(";");
-  for (const part of parts) {
-    const [name, ...rest] = part.trim().split("=");
-    if (name === COOKIE) return rest.join("=");
-  }
-  return null;
-}
-__name(readCookie, "readCookie");
-function normalizeEmail(email) {
-  return email.trim().toLowerCase();
-}
-__name(normalizeEmail, "normalizeEmail");
-function validEmail(email) {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 254;
-}
-__name(validEmail, "validEmail");
-async function getSessionUser(request, env) {
-  const token = readCookie(request);
-  if (!token || !token.includes(".")) return null;
-  const url = new URL(request.url);
-  const tokenHash = await sha256Hex(`${sessionSecret(env, url)}:${token}`);
-  const row = await env.DB.prepare(
-    `SELECT sessions.id, sessions.user_id, sessions.token_hash, sessions.expires_at, users.email
-     FROM sessions
-     JOIN users ON users.id = sessions.user_id
-     WHERE sessions.token_hash = ?`
-  ).bind(tokenHash).first();
-  if (!row) return null;
-  if (new Date(row.expires_at).getTime() <= Date.now()) {
-    await env.DB.prepare("DELETE FROM sessions WHERE id = ?").bind(row.id).run();
-    return null;
-  }
-  return { id: row.user_id, email: row.email };
-}
-__name(getSessionUser, "getSessionUser");
-async function createSession(env, userId, requestUrl) {
-  const sessionId = randomId();
-  const secret = randomToken();
-  const token = `${sessionId}.${secret}`;
-  const tokenHash = await sha256Hex(`${sessionSecret(env, requestUrl)}:${token}`);
-  const now = /* @__PURE__ */ new Date();
-  const expires = new Date(now.getTime() + SESSION_DAYS * 24 * 60 * 60 * 1e3);
-  await env.DB.prepare(
-    "INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)"
-  ).bind(sessionId, userId, tokenHash, expires.toISOString(), now.toISOString()).run();
-  return token;
-}
-__name(createSession, "createSession");
-async function handleRegister(request, env) {
-  const body = await readAuthBody(request);
-  if (!body.ok) return body.response;
-  const existing = await env.DB.prepare("SELECT id FROM users WHERE email = ?").bind(body.email).first();
-  if (existing) return errorJson("An account with that email already exists.", 409);
-  const userId = randomId();
-  await env.DB.prepare("INSERT INTO users (id, email, password_hash, created_at) VALUES (?, ?, ?, ?)").bind(userId, body.email, await hashPassword(body.password), (/* @__PURE__ */ new Date()).toISOString()).run();
-  const url = new URL(request.url);
-  const token = await createSession(env, userId, url);
-  return json(
-    { user: { id: userId, email: body.email } },
-    201,
-    { "Set-Cookie": cookieHeader(token, url) }
-  );
-}
-__name(handleRegister, "handleRegister");
-async function handleLogin(request, env) {
-  const body = await readAuthBody(request);
-  if (!body.ok) return body.response;
-  const user = await env.DB.prepare("SELECT id, email, password_hash FROM users WHERE email = ?").bind(body.email).first();
-  if (!user || !await verifyPassword(body.password, user.password_hash)) {
-    return errorJson("Email or password is incorrect.", 401);
-  }
-  const url = new URL(request.url);
-  const token = await createSession(env, user.id, url);
-  return json({ user: { id: user.id, email: user.email } }, 200, {
-    "Set-Cookie": cookieHeader(token, url)
-  });
-}
-__name(handleLogin, "handleLogin");
-async function handleLogout(request, env) {
-  const token = readCookie(request);
-  const url = new URL(request.url);
-  if (token) {
-    const tokenHash = await sha256Hex(`${sessionSecret(env, url)}:${token}`);
-    await env.DB.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(tokenHash).run();
-  }
-  return json({ ok: true }, 200, { "Set-Cookie": cookieHeader("", url, true) });
-}
-__name(handleLogout, "handleLogout");
-// Asks for the current password again, so someone who picks up an unlocked phone can't take the account.
-async function handleChangePassword(request, env, user) {
-  if (user.email === DEMO_EMAIL) return errorJson("The demo password can't be changed.", 403);
-  const body = await request.json().catch(() => null);
-  const current = String(body?.current ?? "");
-  const next = String(body?.next ?? "");
-  if (next.length < 8 || next.length > 200) return errorJson("Use at least 8 characters for your new password.", 400);
-  const row = await env.DB.prepare("SELECT password_hash FROM users WHERE id = ?").bind(user.id).first();
-  if (!row || !await verifyPassword(current, row.password_hash)) return errorJson("That isn't your current password.", 400);
-  const token = await sha256Hex(`${sessionSecret(env, new URL(request.url))}:${readCookie(request)}`);
-  await env.DB.batch([
-    env.DB.prepare("UPDATE users SET password_hash = ? WHERE id = ?").bind(await hashPassword(next), user.id),
-    // Every other device has to log in again with the new password. This one stays logged in.
-    env.DB.prepare("DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?").bind(user.id, token)
-  ]);
-  return json({ ok: true });
-}
-async function handleMe(user) {
-  return json({ user });
-}
-__name(handleMe, "handleMe");
-async function readAuthBody(request) {
-  let payload;
-  try {
-    payload = await request.json();
-  } catch {
-    return { ok: false, response: errorJson("Send JSON with email and password.", 400) };
-  }
-  if (!payload || typeof payload !== "object") {
-    return { ok: false, response: errorJson("Send JSON with email and password.", 400) };
-  }
-  const emailRaw = "email" in payload ? String(payload.email ?? "") : "";
-  const password = "password" in payload ? String(payload.password ?? "") : "";
-  const email = normalizeEmail(emailRaw);
-  if (!validEmail(email)) {
-    return { ok: false, response: errorJson("Enter a valid email address.", 400) };
-  }
-  if (password.length < 8 || password.length > 200) {
-    return { ok: false, response: errorJson("Password must be at least 8 characters.", 400) };
-  }
-  return { ok: true, email, password };
-}
-__name(readAuthBody, "readAuthBody");
 
 // src/budget.ts
 var MAX_BILL_GROUPS = 20;
@@ -1128,10 +911,8 @@ CREATE INDEX IF NOT EXISTS idx_expenses_user ON expenses(user_id);
 CREATE INDEX IF NOT EXISTS idx_preview_incomes_user ON preview_incomes(user_id);
 CREATE INDEX IF NOT EXISTS idx_preview_expenses_user ON preview_expenses(user_id);
 `;
-var DEMO_EMAIL = "demo@local.test";
-var DEMO_PASSWORD = "payday-demo";
 // Raise this number whenever the tables or columns below change. It makes the setup run once more.
-var SCHEMA_VERSION = "5";
+var SCHEMA_VERSION = "6";
 var databaseReady = false;
 // Every column added since the first version: table, column, type.
 var ADDED_COLUMNS = [
@@ -1160,11 +941,12 @@ var ADDED_COLUMNS = [
   ["spending", "bill_id", "TEXT NOT NULL DEFAULT ''"],
   ["spending", "budget_id", "TEXT NOT NULL DEFAULT 'main'"],
   ["alert_keys", "budget_id", "TEXT NOT NULL DEFAULT 'main'"],
-  ["budgets", "name", "TEXT NOT NULL DEFAULT ''"]
+  ["budgets", "name", "TEXT NOT NULL DEFAULT ''"],
+  ...AUTH_COLUMNS
 ];
 async function applySchema(db) {
   // A batch is one trip to the database, however many statements are in it.
-  await db.batch(`${SCHEMA_SQL};${SPENDING_SCHEMA};${BUDGETS_SCHEMA}`.split(";").map((part) => part.trim()).filter(Boolean).map((sql) => db.prepare(sql)));
+  await db.batch(`${SCHEMA_SQL};${SPENDING_SCHEMA};${BUDGETS_SCHEMA};${AUTH_SCHEMA}`.split(";").map((part) => part.trim()).filter(Boolean).map((sql) => db.prepare(sql)));
   const tables = [...new Set(ADDED_COLUMNS.map(([table]) => table))];
   // One query for every table. (Joining them with UNION breaks: Cloudflare allows only five at a time.)
   const found = await db.prepare(
@@ -1191,11 +973,6 @@ async function prepareDatabase(env) {
   // the whole setup during someone's login, and one hiccup in any step made the login fail.
   if (await savedSchemaVersion(env.DB) !== SCHEMA_VERSION) {
     await applySchema(env.DB);
-    if (env.SEED_DEMO_USER === "true") {
-      await env.DB.prepare(
-        "INSERT OR IGNORE INTO users (id, email, password_hash, created_at) VALUES (?, ?, ?, ?)"
-      ).bind(randomId(), DEMO_EMAIL, await hashPassword(DEMO_PASSWORD), (/* @__PURE__ */ new Date()).toISOString()).run();
-    }
     // Written last, so a setup that stops halfway is run again next time.
     await env.DB.prepare(
       "INSERT INTO app_info (name, value) VALUES ('schema', ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value"
@@ -1216,68 +993,50 @@ async function savedSchemaVersion(db) {
 __name(prepareDatabase, "prepareDatabase");
 
 // src/index.ts
+var MAX_BODY = 512 * 1024;
+async function route(request, env) {
+  const url = new URL(request.url);
+  if (!url.pathname.startsWith("/api/")) return errorJson("Not found.", 404);
+  // Phones sending alerts have no page. Their key is checked instead.
+  const isAlert = url.pathname === "/api/alerts" && request.method === "POST";
+  if (!isAlert && fromAnotherSite(request)) return errorJson("That request didn't come from Payday.", 403);
+  if (Number(request.headers.get("content-length")) > MAX_BODY) return errorJson("That's too much data to save.", 413);
+  await prepareDatabase(env);
+  if (isAlert) return handleAlert(request, env);
+  if (url.pathname === "/api/rates" && request.method === "GET") return handleGetRates();
+  const open = await handlePublicAuth(request, env);
+  if (open) return open;
+
+  const user = await getSessionUser(request, env);
+  if (!user) return errorJson("Please log in.", 401);
+  const account = await handleAccount(request, env, user);
+  if (account) return account;
+  if (url.pathname === "/api/budgets" || url.pathname.startsWith("/api/budgets/")) {
+    return handleBudgets(request, env, user);
+  }
+  const budgetId = await findBudget(request, env, user.id);
+  if (!budgetId) return errorJson("That budget was deleted.", 404);
+  if (url.pathname === "/api/budget" && request.method === "GET") return handleGetBudget(env, user, budgetId);
+  if (url.pathname === "/api/budget" && request.method === "PUT") return handlePutBudget(request, env, user, budgetId);
+  if (url.pathname === "/api/spending" || url.pathname.startsWith("/api/spending/")) {
+    return handleSpending(request, env, user, CURRENCIES, budgetId);
+  }
+  if (url.pathname === "/api/alert-key" && ["POST", "PUT", "DELETE"].includes(request.method)) {
+    return handleAlertKey(request, env, user, budgetId);
+  }
+  if (url.pathname.startsWith("/api/unread/") && request.method === "DELETE") {
+    return handleDismissUnread(env, user, url.pathname.slice("/api/unread/".length));
+  }
+  return errorJson("Not found.", 404);
+}
 var index_default = {
   async fetch(request, env) {
     try {
-      const url = new URL(request.url);
-      if (!url.pathname.startsWith("/api/")) {
-        return errorJson("Not found.", 404);
-      }
-      await prepareDatabase(env);
-      if (request.method === "OPTIONS") {
-        return new Response(null, { status: 204 });
-      }
-      if (url.pathname === "/api/register" && request.method === "POST") {
-        return handleRegister(request, env);
-      }
-      if (url.pathname === "/api/login" && request.method === "POST") {
-        return handleLogin(request, env);
-      }
-      if (url.pathname === "/api/logout" && request.method === "POST") {
-        return handleLogout(request, env);
-      }
-      if (url.pathname === "/api/rates" && request.method === "GET") {
-        return handleGetRates();
-      }
-      if (url.pathname === "/api/alerts" && request.method === "POST") {
-        return handleAlert(request, env);
-      }
-      const user = await getSessionUser(request, env);
-      if (!user) return errorJson("Please log in.", 401);
-      if (url.pathname === "/api/me" && request.method === "GET") {
-        return handleMe(user);
-      }
-      if (url.pathname === "/api/password" && request.method === "POST") {
-        return handleChangePassword(request, env, user);
-      }
-      if (url.pathname === "/api/budgets" || url.pathname.startsWith("/api/budgets/")) {
-        return handleBudgets(request, env, user);
-      }
-      const budgetId = await findBudget(request, env, user.id);
-      if (!budgetId) return errorJson("That budget was deleted.", 404);
-      if (url.pathname === "/api/budget" && request.method === "GET") {
-        return handleGetBudget(env, user, budgetId);
-      }
-      if (url.pathname === "/api/budget" && request.method === "PUT") {
-        return handlePutBudget(request, env, user, budgetId);
-      }
-      if (url.pathname === "/api/spending" || url.pathname.startsWith("/api/spending/")) {
-        return handleSpending(request, env, user, CURRENCIES, budgetId);
-      }
-      if (url.pathname === "/api/alert-key" && ["POST", "PUT", "DELETE"].includes(request.method)) {
-        return handleAlertKey(request, env, user, DEMO_EMAIL, budgetId);
-      }
-      if (url.pathname.startsWith("/api/unread/") && request.method === "DELETE") {
-        return handleDismissUnread(env, user, url.pathname.slice("/api/unread/".length));
-      }
-      return errorJson("Not found.", 404);
+      return withProtection(await route(request, env));
     } catch (error) {
       const message = error instanceof Error ? error.message : "Server error.";
-      if (message === "SESSION_SECRET is missing") {
-        return errorJson("Server is missing SESSION_SECRET.", 500);
-      }
       console.error("worker_error", { path: new URL(request.url).pathname, message });
-      return errorJson("Something went wrong. Try again.", 500);
+      return withProtection(errorJson(message === "SESSION_SECRET is missing" ? "Server is missing SESSION_SECRET." : "Something went wrong. Try again.", 500));
     }
   }
 };

@@ -162,8 +162,7 @@ export async function handleDismissUnread(env, user, id) {
 }
 
 // Makes a new phone key. Only a hash is stored, so the key itself can be shown once and never again.
-export async function handleAlertKey(request, env, user, demoEmail, budgetId) {
-  if (user.email === demoEmail) return reply({ error: "Create your own account to connect a phone." }, 403);
+export async function handleAlertKey(request, env, user, budgetId) {
   if (request.method === "DELETE") {
     await env.DB.prepare("DELETE FROM alert_keys WHERE user_id = ?").bind(user.id).run();
     return reply({ ok: true });
