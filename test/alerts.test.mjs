@@ -59,3 +59,22 @@ test("KakaoBank money in and out isn't a purchase", () => {
   }
 });
 test("a KakaoBank alert sent without its title waits for you instead of vanishing", () => assert.equal(p("체크카드(1300) | 스타벅스").type, "unread"));
+test("other card companies' wording (made-up examples)", () => {
+  for (const [t, name, method] of [
+    ["[Web발신]\n신한카드(1234)승인 홍*동 12,500원(일시불)01/02 08:41 스타벅스 누적345,000원", "스타벅스", "credit"],
+    ["[Web발신]\nKB국민카드1234승인\n홍*동님\n12,500원 일시불\n01/02 08:41\n스타벅스\n누적345,000원", "스타벅스", "credit"],
+    ["[Web발신]\n삼성1234승인 홍*동\n12,500원 일시불\n01/02 08:41 스타벅스\n누적345,000원", "스타벅스", "credit"],
+    ["현대카드 승인\n홍*동\n12,500원 일시불\n1/2 08:41\n스타벅스\n누적345,000원", "스타벅스", "credit"],
+    ["[우리카드] 1234 승인 12,500원 01/02 08:41 스타벅스", "스타벅스", "credit"],
+    ["NH농협카드 5*7* 체크승인 12,500원 01/02 08:41 스타벅스", "스타벅스", "account"],
+    ["토스뱅크 체크카드 12,500원 결제 | 스타벅스", "스타벅스", "account"],
+  ]) {
+    const a = p(t);
+    assert.deepEqual([a.type, a.amount, a.name, a.method], ["spend", 12500, name, method], t);
+  }
+});
+test("shops that share a bank's name keep it", () => {
+  for (const shop of ["하나로마트", "롯데리아 잠실", "현대백화점", "삼성전자", "우리 카페", "신한 식당"]) {
+    assert.equal(p(`하나카드(1234)승인 9,000원 01/02 08:55 ${shop}`).name, shop);
+  }
+});

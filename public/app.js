@@ -603,25 +603,25 @@ function renderSettings() {
       ${calc.cardIsSet(budget) ? `<p class="soft">Something you buy today goes on the bill due ${dateLabel(calc.cardDueDate(budget, nowText()))}.</p>` : `<p class="soft">Until you set this, credit card spending comes off your balance straight away.</p>`}
     </form>
     <section class="settings-block" id="alerts"><h2>Card alerts</h2>
-      <p>Your phone can send each Hana Card or KakaoBank payment alert here, so spending is added without typing. Security codes, declined payments and bank transfers are skipped.</p>
+      <p>Your phone can send each card payment alert here, so spending is added without typing. Security codes, declined payments and bank transfers are skipped. Alerts must be in Korean. Banks word them differently, so check one of yours below first.</p>
       ${freshKey ? `<p><strong>Your phone key.</strong> Copy it now. It won't be shown again.</p><p class="key" id="key">Bearer ${esc(freshKey)}</p><div class="actions"><button class="primary" data-act="copy-key">Copy key</button></div>`
         : alertKey ? `<p class="soft">${alertKey.lastUsedAt ? `Last alert received ${new Date(alertKey.lastUsedAt).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}.` : "Key made. No alerts received yet."}</p>` : ""}
       <div class="actions">${freshKey ? "" : `<button class="${alertKey ? "secondary" : "primary"}" data-act="make-key">${alertKey ? "Make a new key" : "Connect a phone"}</button>`}${alertKey ? `<button class="link danger" data-act="drop-key">Disconnect phones</button>` : ""}</div>
       ${alertKey && budgets.length > 1 ? field("Add alerts to", `<select id="alert-budget">${options(budgets.map((b) => [b.id, b.name]), alertKey.budgetId)}</select>`, "You can move a purchase to another budget by tapping it.") : ""}
       <details><summary>Set up Android</summary><ol class="steps">
-        <li>In your bank app, turn on app notifications for card payments.</li>
+        <li>In your bank or card app, turn on app notifications for card payments.</li>
         <li>Install MacroDroid and add a macro.</li>
-        <li>For the trigger, choose Notification received, then <strong>KakaoBank</strong> or your Hana card app. Choose the bank app, not KakaoTalk.</li>
+        <li>For the trigger, choose Notification received, then your bank or card app.</li>
         <li>For the action, choose HTTP request, then POST. Use this address: <span class="key" style="display:block">${esc(address)}</span></li>
         <li>Add a header named <strong>Authorization</strong> and paste your key as its value.</li>
-        <li>For the body, choose plain text. Insert the notification title, a space, then the notification text from MacroDroid's list. KakaoBank puts the amount in one and the shop in the other.</li></ol></details>
+        <li>For the body, choose plain text. Insert the notification title, a space, then the notification text from MacroDroid's list. Some banks put the amount in one and the shop in the other.</li></ol></details>
       <details><summary>Set up iPhone</summary><p class="soft">Needs iOS 27.</p><ol class="steps">
-        <li>In your bank app, turn on app notifications for card payments.</li>
+        <li>In your bank or card app, turn on app notifications for card payments.</li>
         <li>In Shortcuts, make a new shortcut. Under Automation, add the notification trigger.</li>
-        <li>For the app, choose <strong>KakaoBank</strong> or your Hana card app. Leave the filters empty.</li>
+        <li>For the app, choose your bank or card app. Leave the filters empty.</li>
         <li>Add Get Contents of URL with this address: <span class="key" style="display:block">${esc(address)}</span></li>
         <li>Set the method to POST. Add a header named <strong>Authorization</strong> with your key.</li>
-        <li>Set the body to JSON and add two text fields. <strong>title</strong> holds the notification's title. <strong>text</strong> holds its body. To pick each one, insert the Notification variable, then tap it.</li>
+        <li>Set the body to JSON and add two text fields: <strong>title</strong> for the notification's title and <strong>text</strong> for its body. Some banks put the amount in one and the shop in the other. To pick each one, insert the Notification variable, then tap it.</li>
         <li>Press play once and allow the connection. Check the automation is switched on.</li></ol>
         <p class="soft">On an older iPhone, only text messages work. Turn on payment texts with your bank, then use the Message automation and put Shortcut Input in the <strong>text</strong> field.</p></details>
       <form data-form="try-alert" style="display:grid;gap:10px">${field("Check an alert", `<textarea name="text" placeholder="Paste a payment alert"></textarea>`, "See how Payday reads it before you set up your phone.")}<div class="actions"><button class="secondary">Read this alert</button></div><div id="alert-result" role="status"></div></form>
