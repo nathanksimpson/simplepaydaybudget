@@ -1,4 +1,4 @@
-// Reads one Hana Card payment alert (text message or app notification) and pulls out the facts.
+// Reads one Hana Card or KakaoBank payment alert (text message or app notification) and pulls out the facts.
 // Pure function: no database, no network, so it's easy to test (see test/alerts.test.mjs).
 // `nowLocal` is Korean local time as "YYYY-MM-DDTHH:MM:SS".
 
@@ -8,6 +8,13 @@ const pad = (n) => String(n).padStart(2, "0");
 const NOT_THE_PURCHASE = /(누적|잔액|한도|이용가능|결제예정|총액|합계|포인트|적립|할인)\s*(금액)?\s*[:：]?\s*[-+]?[\d,]+(\.\d+)?\s*원?/g;
 const FOREIGN = /\b(USD|EUR|GBP|CAD|JPY|AUD|NZD|CHF|CNY|HKD|SGD|PHP|MXN|INR)\s*([\d,]+(?:\.\d+)?)|([\d,]+(?:\.\d+)?)\s*(USD|EUR|GBP|CAD|JPY|AUD|NZD|CHF|CNY|HKD|SGD|PHP|MXN|INR)\b/;
 
+// KakaoBank check card: "카드 결제 4,300원 / 체크카드(1300) | 스타벅스". The shop follows the bar.
+const KAKAO_SHOP = /체크카드\s*(?:\([\d*]+\))?\s*[|｜]\s*([^\n]*)/;
+const tidyShop = (shop) => shop
+  .replace(/[\s(·,]*잔액.*$/, "")
+  .replace(/[_\s]*가승인\s*$|_\d+\s*$/, "") // taxi holds and their "_0" endings
+  .replace(/\s+/g, " ").trim().slice(0, 80);
+
 export function parseAlert(rawText, nowLocal, checkDigits = "") {
   const original = String(rawText ?? "").slice(0, 2000).trim();
   let text = original.replace(/\[?\(?web\s*발신\)?\]?/gi, " ").replace(/\u00a0/g, " ");
@@ -15,15 +22,18 @@ export function parseAlert(rawText, nowLocal, checkDigits = "") {
 
   // Never keep anything that could be a security code or a rejected payment.
   if (/인증|비밀번호|OTP/i.test(text)) return { type: "ignore", reason: "security" };
-  if (/거절|한도초과|승인불가|승인실패/.test(text)) return { type: "ignore", reason: "declined" };
-  // Bank account alerts (입금/출금) repeat check card payments, so counting them would double up.
-  if (/입금|출금|이체/.test(text) && !/승인/.test(text)) return { type: "ignore", reason: "bank" };
+  if (/거절|한도초과|승인불가|승인실패|결제\s*실패|잔액\s*부족/.test(text)) return { type: "ignore", reason: "declined" };
+  // Take the shop out first, so a name like "3.1 카페" or "취소커피" can't be read as a date or a cancellation.
+  const kakao = text.match(KAKAO_SHOP);
+  if (kakao) text = text.replace(kakao[0], " 체크카드 ");
+  // Money moving in or out of an account (입금/출금) can be a transfer to yourself or a card bill, so it isn't counted.
+  if (/입금|출금|이체/.test(text) && !/승인/.test(text.replace(/가승인/g, ""))) return { type: "ignore", reason: "bank" };
   // Bill reminders and ads aren't purchases.
   if (/\(광고\)|결제\s*예정|청구\s*금액|명세서|결제일/.test(text) && !/승인/.test(text)) {
     return { type: "ignore", reason: "notice" };
   }
   const cancelled = /취소/.test(text);
-  if (!cancelled && !/승인|결제|사용|이용/.test(text)) return { type: "ignore", reason: "not a payment" };
+  if (!cancelled && !kakao && !/승인|결제|사용|이용/.test(text)) return { type: "ignore", reason: "not a payment" };
 
   text = text.replace(NOT_THE_PURCHASE, " ");
 
@@ -70,7 +80,7 @@ export function parseAlert(rawText, nowLocal, checkDigits = "") {
   const looksCheck = /체크/.test(text) || (checkDigits && original.includes(checkDigits));
 
   // Whatever is left once the known words are gone is the shop name.
-  const name = text
+  const name = (kakao && tidyShop(kakao[1])) || text
     .replace(/[\[({<]?\s*하나\s*(SK|비자|마스터|머니)?\s*(체크|신용)?\s*(카드)?\s*(\(?[\d*]{3,4}\)?)?\s*[\])}>]?/g, " ")
     .replace(/[가-힣*]*\*[가-힣*]*\s*(님|고객님)?(께서)?/g, " ")
     .replace(/[가-힣]{2,4}님(께서)?/g, " ")

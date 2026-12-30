@@ -33,3 +33,29 @@ test("things that are not purchases", () => {
   }
 });
 test("no amount goes to the unread list", () => assert.equal(p("하나카드 승인 스타벅스").type, "unread"));
+
+// KakaoBank wording taken from two public projects that read its notifications.
+test("KakaoBank card payment", () => {
+  const a = p("카드 결제 4,300원\n체크카드(1300) | 카카오T일반택시_0");
+  assert.deepEqual([a.type, a.amount, a.method, a.name, a.cardDigits], ["spend", 4300, "account", "카카오T일반택시", "1300"]);
+  for (const t of ["카드 결제 4,300원 체크카드(1300) | 스타벅스 잠실점", "카드 결제 4,300원\n체크카드(1300) | 스타벅스 잠실점\n잔액 123,450원", "카드 결제 4,300원 · 잔액 123,450원\n체크카드(1300) ｜ 스타벅스 잠실점", "카드 결제 4,300원\n체크카드(1300) | 스타벅스 잠실점 (잔액: 123,450원)"]) {
+    assert.deepEqual([p(t).amount, p(t).name], [4300, "스타벅스 잠실점"], t);
+  }
+});
+test("KakaoBank shop names aren't read as dates or cancellations", () => {
+  const a = p("카드 결제 5,000원\n체크카드(1300) | 취소커피 3.1점");
+  assert.deepEqual([a.type, a.name, a.spentAt], ["spend", "취소커피 3.1점", NOW]);
+  assert.equal(p("카드 결제 5,000원\n체크카드(1300) | 이체국밥").type, "spend");
+});
+test("KakaoBank cancellations", () => {
+  for (const t of ["카드 결제 취소 4,600원", "카드 결제취소 4,600원"]) {
+    const a = p(`${t}\n체크카드(1300) | 카카오T택시_가승인`);
+    assert.deepEqual([a.type, a.amount, a.name], ["cancel", 4600, "카카오T택시"]);
+  }
+});
+test("KakaoBank money in and out isn't a purchase", () => {
+  for (const t of ["출금 58,900원\n입출금통장(7393) → 쿠팡", "입금 62,800원\n쿠팡 → 입출금통장(7393)", "입금 4,600원\n카카오T택시_가승인 → 입출금통장(7393)", "입금 120원\n카드 결제 리워드 → 입출금통장(7393)", "카드 결제 실패 4,300원\n체크카드(1300) | 스타벅스"]) {
+    assert.equal(p(t).type, "ignore", t);
+  }
+});
+test("a KakaoBank alert sent without its title waits for you instead of vanishing", () => assert.equal(p("체크카드(1300) | 스타벅스").type, "unread"));

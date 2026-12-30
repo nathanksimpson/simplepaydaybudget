@@ -1,4 +1,4 @@
-// Spending log, phone key, and the address phones send Hana payment alerts to.
+// Spending log, phone key, and the address phones send card payment alerts to.
 import { parseAlert } from "../public/alerts.js";
 import { balanceSetAt, checkCardDigits, listBudgets, ownsBudget, startClock } from "./budgets.js";
 
@@ -52,7 +52,7 @@ async function hash(value) {
   return [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-// Hana alerts are always in Korean time, and Workers run in UTC.
+// Card alerts are always in Korean time, and Workers run in UTC.
 function koreaNow() {
   return new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 19);
 }
@@ -194,7 +194,7 @@ export async function handleAlert(request, env) {
   let text = body;
   try {
     const parsed = JSON.parse(body);
-    if (parsed && typeof parsed === "object") text = [parsed.title, parsed.text].filter(Boolean).join("\n");
+    if (parsed && typeof parsed === "object") text = [parsed.title, parsed.subtitle, parsed.text].filter(Boolean).join("\n");
   } catch {
     // Plain text is fine too.
   }
@@ -214,8 +214,8 @@ export async function handleAlert(request, env) {
     // Take off the newest matching purchase from the last 90 days.
     const match = await env.DB.prepare(
       `SELECT id FROM spending WHERE user_id = ? AND source = 'alert' AND amount = ? AND currency = ? AND spent_at >= ?
-       ORDER BY (name = ?) DESC, spent_at DESC LIMIT 1`,
-    ).bind(userId, alert.amount, alert.currency, shiftSeconds(now, -90 * 86400), alert.name).first();
+       ORDER BY (name = ?) DESC, (method = ?) DESC, spent_at DESC LIMIT 1`,
+    ).bind(userId, alert.amount, alert.currency, shiftSeconds(now, -90 * 86400), alert.name, alert.method).first();
     if (!match) return keepUnread(env, userId, text, now);
     await env.DB.prepare("DELETE FROM spending WHERE id = ?").bind(match.id).run();
     return reply({ result: "cancelled", amount: alert.amount, name: alert.name });

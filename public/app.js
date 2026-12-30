@@ -441,7 +441,7 @@ const METHOD_LABEL = { account: "Check card or cash", credit: "Credit card", bil
 function spendingHtml(r) {
   const from = calc.ymd(r.lastPayday && calc.daysBetween(r.lastPayday, today()) < 45 ? r.lastPayday : calc.addDays(today(), -30));
   const list = counted.filter((s) => s.spentAt.slice(0, 10) >= from).slice(0, 8);
-  if (!list.length) return `<p class="empty">Nothing yet this pay period. Add what you spend above${alertKey ? "" : `, or <button class="link" data-act="go-alerts">have your Hana card alerts added for you</button>`}.</p>`;
+  if (!list.length) return `<p class="empty">Nothing yet this pay period. Add what you spend above${alertKey ? "" : `, or <button class="link" data-act="go-alerts">have your card alerts added for you</button>`}.</p>`;
   const convert = calc.makeConvert(rates, budget.displayCurrency);
   let html = "";
   let current = "";
@@ -602,26 +602,29 @@ function renderSettings() {
       ${field("Of which month", `<select name="closeMonth">${options([["prev", "The month before the bill"], ["same", "The same month as the bill"]], budget.cardClosingSameMonth ? "same" : "prev")}</select>`)}
       ${calc.cardIsSet(budget) ? `<p class="soft">Something you buy today goes on the bill due ${dateLabel(calc.cardDueDate(budget, nowText()))}.</p>` : `<p class="soft">Until you set this, credit card spending comes off your balance straight away.</p>`}
     </form>
-    <section class="settings-block" id="alerts"><h2>Hana card alerts</h2>
-      <p>Your phone can send each Hana payment alert here, so spending is added without typing. Security codes, declined payments and bank withdrawal alerts are skipped.</p>
+    <section class="settings-block" id="alerts"><h2>Card alerts</h2>
+      <p>Your phone can send each Hana Card or KakaoBank payment alert here, so spending is added without typing. Security codes, declined payments and bank transfers are skipped.</p>
       ${freshKey ? `<p><strong>Your phone key.</strong> Copy it now. It won't be shown again.</p><p class="key" id="key">Bearer ${esc(freshKey)}</p><div class="actions"><button class="primary" data-act="copy-key">Copy key</button></div>`
         : alertKey ? `<p class="soft">${alertKey.lastUsedAt ? `Last alert received ${new Date(alertKey.lastUsedAt).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}.` : "Key made. No alerts received yet."}</p>` : ""}
       <div class="actions">${freshKey ? "" : `<button class="${alertKey ? "secondary" : "primary"}" data-act="make-key">${alertKey ? "Make a new key" : "Connect a phone"}</button>`}${alertKey ? `<button class="link danger" data-act="drop-key">Disconnect phones</button>` : ""}</div>
       ${alertKey && budgets.length > 1 ? field("Add alerts to", `<select id="alert-budget">${options(budgets.map((b) => [b.id, b.name]), alertKey.budgetId)}</select>`, "You can move a purchase to another budget by tapping it.") : ""}
       <details><summary>Set up Android</summary><ol class="steps">
+        <li>In your bank app, turn on app notifications for card payments.</li>
         <li>Install MacroDroid and add a macro.</li>
-        <li>For the trigger, choose Notification received, then your Hana card app.</li>
+        <li>For the trigger, choose Notification received, then <strong>KakaoBank</strong> or your Hana card app. Choose the bank app, not KakaoTalk.</li>
         <li>For the action, choose HTTP request, then POST. Use this address: <span class="key" style="display:block">${esc(address)}</span></li>
         <li>Add a header named <strong>Authorization</strong> and paste your key as its value.</li>
-        <li>For the body, choose plain text and insert the notification text from MacroDroid's list.</li></ol></details>
-      <details><summary>Set up iPhone</summary><ol class="steps">
-        <li>Turn on payment text messages with Hana. iPhones can't share app notifications, only texts.</li>
-        <li>In Shortcuts, open Automation, add one and choose Message.</li>
-        <li>Set Message Contains to <strong>하나</strong> and choose Run Immediately.</li>
+        <li>For the body, choose plain text. Insert the notification title, a space, then the notification text from MacroDroid's list. KakaoBank puts the amount in one and the shop in the other.</li></ol></details>
+      <details><summary>Set up iPhone</summary><p class="soft">Needs iOS 27.</p><ol class="steps">
+        <li>In your bank app, turn on app notifications for card payments.</li>
+        <li>In Shortcuts, make a new shortcut. Under Automation, add the notification trigger.</li>
+        <li>For the app, choose <strong>KakaoBank</strong> or your Hana card app. Leave the filters empty.</li>
         <li>Add Get Contents of URL with this address: <span class="key" style="display:block">${esc(address)}</span></li>
         <li>Set the method to POST. Add a header named <strong>Authorization</strong> with your key.</li>
-        <li>Set the body to JSON, with one text field named <strong>text</strong> holding Shortcut Input.</li></ol></details>
-      <form data-form="try-alert" style="display:grid;gap:10px">${field("Check an alert", `<textarea name="text" placeholder="Paste a Hana payment alert"></textarea>`, "See how Payday reads it before you set up your phone.")}<div class="actions"><button class="secondary">Read this alert</button></div><div id="alert-result" role="status"></div></form>
+        <li>Set the body to JSON and add two text fields. <strong>title</strong> holds the notification's title. <strong>text</strong> holds its body. To pick each one, insert the Notification variable, then tap it.</li>
+        <li>Press play once and allow the connection. Check the automation is switched on.</li></ol>
+        <p class="soft">On an older iPhone, only text messages work. Turn on payment texts with your bank, then use the Message automation and put Shortcut Input in the <strong>text</strong> field.</p></details>
+      <form data-form="try-alert" style="display:grid;gap:10px">${field("Check an alert", `<textarea name="text" placeholder="Paste a payment alert"></textarea>`, "See how Payday reads it before you set up your phone.")}<div class="actions"><button class="secondary">Read this alert</button></div><div id="alert-result" role="status"></div></form>
       ${field("Last 4 digits of your check card (optional)", `<input id="digits" inputmode="numeric" maxlength="4" value="${esc(budget.checkCardDigits)}" style="max-width:140px" />`, "Helps when an alert doesn't say 체크.")}
     </section>
     <section class="settings-block"><h2>Appearance</h2><div class="segment" role="group" aria-label="Appearance">${[["system", "Match device"], ["light", "Light"], ["dark", "Dark"]].map(([v, l]) => `<button type="button" data-theme-pick="${v}" aria-pressed="${v === theme}">${l}</button>`).join("")}</div></section>
@@ -1321,7 +1324,7 @@ document.addEventListener("submit", async (e) => {
 function tryAlert(content) {
   const box = $("#alert-result");
   const a = parseAlert(content, nowText(), budget.checkCardDigits);
-  const why = { empty: "Paste an alert first.", security: "Skipped: this has a security code.", declined: "Skipped: this payment was declined.", bank: "Skipped: bank withdrawal alerts repeat check card payments.", notice: "Skipped: this is a notice, not a payment.", "not a payment": "Skipped: this doesn't look like a payment." };
+  const why = { empty: "Paste an alert first.", security: "Skipped: this has a security code.", declined: "Skipped: this payment was declined.", bank: "Skipped: this is money moving in or out of an account. If you bought something, add it by hand.", notice: "Skipped: this is a notice, not a payment.", "not a payment": "Skipped: this doesn't look like a payment." };
   if (a.type === "ignore") box.innerHTML = `<p>${why[a.reason]}</p>`;
   else if (a.type === "unread") box.innerHTML = `<p>Payday can't find an amount in this. It would wait on your Today screen for you to add by hand.</p>`;
   else if (a.type === "cancel") box.innerHTML = `<p>A cancellation of ${cash(a.amount, a.currency)}. Payday would remove the matching purchase.</p>`;

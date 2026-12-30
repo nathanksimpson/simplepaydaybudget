@@ -7,7 +7,7 @@ Shows how much you can safely spend today. Cloudflare Worker + D1 database.
 | `public/app.js` | Screens and clicks |
 | `public/calc.js` | All money and date maths, no screen code |
 | `public/data.js` | Shape of a saved budget, categories, backups, sample data |
-| `public/alerts.js` | Reads Hana payment alerts (used by the page and the server) |
+| `public/alerts.js` | Reads Hana Card and KakaoBank payment alerts (used by the page and the server) |
 | `public/matching.js` | Spots purchases that pay a listed bill |
 | `public/qrcode.js` | Draws QR codes ([qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator), MIT) |
 | `public/_headers` | Browser protections |
