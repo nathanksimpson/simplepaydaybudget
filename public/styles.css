@@ -185,6 +185,12 @@ h2:focus { outline: none; }
 .auth-panel { align-self: center; width: min(400px, 100%); margin: 0 auto; padding: 32px 24px; }
 .auth-panel form { display: grid; gap: 14px; margin: 22px 0; }
 
+/* Tablets and narrow windows: amount and "On what?" share a row, buttons go underneath. */
+@media (max-width: 1020px) {
+  .quick { grid-template-columns: 170px 1fr; }
+  .quick .segment { grid-column: 1 / -1; }
+  .quick .primary { grid-column: 1 / -1; }
+}
 @media (max-width: 760px) {
   .topbar { padding: 12px 18px 10px; }
   .screen { padding: 4px 16px calc(110px + env(safe-area-inset-bottom)); }
@@ -197,7 +203,7 @@ h2:focus { outline: none; }
   .hero { padding: 22px 20px 18px; }
   .strip { height: 74px; gap: 2px; margin-top: 16px; }
   .hero-form { grid-template-columns: 1fr; }
-  .quick { grid-template-columns: 130px 1fr; gap: 12px; }
+  .quick { grid-template-columns: 112px 1fr; gap: 14px 12px; }
   .quick .segment, .quick .primary { grid-column: 1 / -1; }
   .figures { grid-template-columns: 1fr 1fr; gap: 16px 0; }
   .figures > div:nth-child(odd) { padding-left: 0; border: 0; }
