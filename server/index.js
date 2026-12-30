@@ -1,3 +1,4 @@
+import { SPENDING_SCHEMA, handleAlert, handleAlertKey, handleDismissUnread, handleSpending } from "./spending.js";
 var __defProp = Object.defineProperty;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
 
@@ -370,7 +371,13 @@ async function handleGetBudget(env, user) {
       customExpenseCategories
     ),
     billGroups,
-    billGroupOrder
+    billGroupOrder,
+    balanceSetAt: budget.balance_set_at ?? "",
+    balancePaidIds: parseIdList(budget.balance_paid_ids),
+    cardPaymentDay: budget.card_payment_day ?? 0,
+    cardClosingDay: budget.card_closing_day ?? 31,
+    cardClosingSameMonth: Boolean(budget.card_closing_same_month),
+    checkCardDigits: budget.check_card_digits ?? ""
   });
 }
 __name(handleGetBudget, "handleGetBudget");
@@ -384,6 +391,7 @@ async function handlePutBudget(request, env, user) {
   const parsed = parseBudget(payload);
   if (!parsed.ok) return errorJson(parsed.message, 400);
   const now = (/* @__PURE__ */ new Date()).toISOString();
+  const extra = parsed.data;
   const statements = [
     env.DB.prepare(
       `INSERT INTO budgets (
@@ -443,6 +451,25 @@ async function handlePutBudget(request, env, user) {
       JSON.stringify(parsed.data.billGroups),
       JSON.stringify(parsed.data.billGroupOrder),
       now
+    ),
+    // COALESCE keeps the saved value when an older copy of the page doesn't send these settings.
+    env.DB.prepare(
+      `UPDATE budgets SET
+        balance_set_at = COALESCE(?, balance_set_at),
+        balance_paid_ids = COALESCE(?, balance_paid_ids),
+        card_payment_day = COALESCE(?, card_payment_day),
+        card_closing_day = COALESCE(?, card_closing_day),
+        card_closing_same_month = COALESCE(?, card_closing_same_month),
+        check_card_digits = COALESCE(?, check_card_digits)
+       WHERE user_id = ?`
+    ).bind(
+      extra.balanceSetAt,
+      extra.balancePaidIds,
+      extra.cardPaymentDay,
+      extra.cardClosingDay,
+      extra.cardClosingSameMonth,
+      extra.checkCardDigits,
+      user.id
     ),
     env.DB.prepare("DELETE FROM incomes WHERE user_id = ?").bind(user.id),
     env.DB.prepare("DELETE FROM expenses WHERE user_id = ?").bind(user.id),
@@ -654,9 +681,19 @@ function parseBudget(payload) {
       incomeCategoryOrder,
       expenseCategoryOrder,
       billGroups,
-      billGroupOrder
+      billGroupOrder,
+      balanceSetAt: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(raw.balanceSetAt) ? raw.balanceSetAt : null,
+      balancePaidIds: Array.isArray(raw.balancePaidIds) ? JSON.stringify(parseIdList(raw.balancePaidIds)) : null,
+      cardPaymentDay: dayOrNull(raw.cardPaymentDay, 0),
+      cardClosingDay: dayOrNull(raw.cardClosingDay, 1),
+      cardClosingSameMonth: typeof raw.cardClosingSameMonth === "boolean" ? Number(raw.cardClosingSameMonth) : null,
+      checkCardDigits: typeof raw.checkCardDigits === "string" ? raw.checkCardDigits.replace(/\D/g, "").slice(0, 4) : null
     }
   };
+}
+function dayOrNull(value, lowest) {
+  const day = Number(value);
+  return value != null && Number.isInteger(day) && day >= lowest && day <= 31 ? day : null;
 }
 __name(parseBudget, "parseBudget");
 function parseIncome(item, fallback, customs) {
@@ -1067,7 +1104,7 @@ var DEMO_EMAIL = "demo@local.test";
 var DEMO_PASSWORD = "payday-demo";
 var schemaPromise = null;
 async function applySchema(db) {
-  const statements = SCHEMA_SQL.split(";").map((part) => part.trim()).filter(Boolean);
+  const statements = `${SCHEMA_SQL};${SPENDING_SCHEMA}`.split(";").map((part) => part.trim()).filter(Boolean);
   for (const statement of statements) {
     await db.prepare(statement).run();
   }
@@ -1086,6 +1123,12 @@ async function applySchema(db) {
   await addColumnIfMissing(db, "budgets", "bill_group_order", "TEXT NOT NULL DEFAULT '[]'");
   await addColumnIfMissing(db, "expenses", "group_id", "TEXT NOT NULL DEFAULT ''");
   await addColumnIfMissing(db, "preview_expenses", "group_id", "TEXT NOT NULL DEFAULT ''");
+  await addColumnIfMissing(db, "budgets", "balance_set_at", "TEXT");
+  await addColumnIfMissing(db, "budgets", "balance_paid_ids", "TEXT NOT NULL DEFAULT '[]'");
+  await addColumnIfMissing(db, "budgets", "card_payment_day", "INTEGER NOT NULL DEFAULT 0");
+  await addColumnIfMissing(db, "budgets", "card_closing_day", "INTEGER NOT NULL DEFAULT 31");
+  await addColumnIfMissing(db, "budgets", "card_closing_same_month", "INTEGER NOT NULL DEFAULT 0");
+  await addColumnIfMissing(db, "budgets", "check_card_digits", "TEXT NOT NULL DEFAULT ''");
 }
 __name(applySchema, "applySchema");
 async function addColumnIfMissing(db, table, column, definition) {
@@ -1142,6 +1185,9 @@ var index_default = {
       if (url.pathname === "/api/rates" && request.method === "GET") {
         return handleGetRates();
       }
+      if (url.pathname === "/api/alerts" && request.method === "POST") {
+        return handleAlert(request, env);
+      }
       const user = await getSessionUser(request, env);
       if (!user) return errorJson("Please log in.", 401);
       if (url.pathname === "/api/me" && request.method === "GET") {
@@ -1152,6 +1198,15 @@ var index_default = {
       }
       if (url.pathname === "/api/budget" && request.method === "PUT") {
         return handlePutBudget(request, env, user);
+      }
+      if (url.pathname === "/api/spending" || url.pathname.startsWith("/api/spending/")) {
+        return handleSpending(request, env, user, CURRENCIES);
+      }
+      if (url.pathname === "/api/alert-key" && ["POST", "DELETE"].includes(request.method)) {
+        return handleAlertKey(request, env, user, DEMO_EMAIL);
+      }
+      if (url.pathname.startsWith("/api/unread/") && request.method === "DELETE") {
+        return handleDismissUnread(env, user, url.pathname.slice("/api/unread/".length));
       }
       return errorJson("Not found.", 404);
     } catch (error) {

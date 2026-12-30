@@ -1,11 +1,18 @@
-# Payday Calculator (simple-payday-budget)
+# Payday (simple-payday-budget)
 
-Cloudflare Worker + D1 app. Rebuilt from the live Worker on 2026-12-22 (server/index.js is the
-deployed bundle, so it is plain JavaScript rather than the original TypeScript).
+Shows how much you can safely spend today. Cloudflare Worker + D1 database.
 
-- `public/` – the page (index.html, styles.css, app.js), served as Worker static assets
-- `server/index.js` – the API: /api/login, /api/register, /api/logout, /api/me, /api/budget, /api/rates
-- `wrangler.jsonc` – Worker name, D1 binding `DB` (payday-budget), keeps dashboard vars on deploy
+| File | What it does |
+| --- | --- |
+| `public/app.js` | Screens and clicks |
+| `public/calc.js` | All money and date maths, no screen code |
+| `public/data.js` | Shape of a saved budget, categories, backups, sample data |
+| `public/alerts.js` | Reads Hana payment alerts (used by the page and the server) |
+| `public/sortable.js` | Drag to reorder |
+| `server/index.js` | Accounts and budget saving |
+| `server/spending.js` | Spending log, phone keys, `POST /api/alerts` |
+| `test/` | `npm test` checks the maths and the alert reader |
 
-Run locally: put `SESSION_SECRET="..."` and `SEED_DEMO_USER="true"` in `.dev.vars`, then `npx wrangler dev`.
-Deploy: `npx wrangler deploy` (or connect this repo in Cloudflare Workers Builds).
+Run locally: put `SESSION_SECRET="..."` in `.dev.vars`, then `npm run dev`.
+
+New database tables and columns are added automatically on the first request. Nothing existing is changed or removed, so an older version can be put back safely.
