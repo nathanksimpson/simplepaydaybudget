@@ -1003,6 +1003,7 @@ __name(normalizeRates, "normalizeRates");
 
 // src/schema.ts
 var SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS app_info (name TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
   email TEXT NOT NULL UNIQUE,
@@ -1102,7 +1103,9 @@ CREATE INDEX IF NOT EXISTS idx_preview_expenses_user ON preview_expenses(user_id
 `;
 var DEMO_EMAIL = "demo@local.test";
 var DEMO_PASSWORD = "payday-demo";
-var schemaPromise = null;
+// Raise this number whenever the tables or columns below change. It makes the setup run once more.
+var SCHEMA_VERSION = "2";
+var databaseReady = false;
 async function applySchema(db) {
   const statements = `${SCHEMA_SQL};${SPENDING_SCHEMA}`.split(";").map((part) => part.trim()).filter(Boolean);
   for (const statement of statements) {
@@ -1141,23 +1144,32 @@ async function addColumnIfMissing(db, table, column, definition) {
 }
 __name(addColumnIfMissing, "addColumnIfMissing");
 async function prepareDatabase(env) {
-  if (!schemaPromise) {
-    schemaPromise = (async () => {
-      await applySchema(env.DB);
-      if (env.SEED_DEMO_USER === "true") {
-        const existing = await env.DB.prepare("SELECT id FROM users WHERE email = ?").bind(DEMO_EMAIL).first();
-        if (!existing) {
-          await env.DB.prepare(
-            "INSERT INTO users (id, email, password_hash, created_at) VALUES (?, ?, ?, ?)"
-          ).bind(randomId(), DEMO_EMAIL, await hashPassword(DEMO_PASSWORD), (/* @__PURE__ */ new Date()).toISOString()).run();
-        }
-      }
-    })().catch((error) => {
-      schemaPromise = null;
-      throw error;
-    });
+  if (databaseReady) return;
+  // One quick look-up instead of 38 setup steps. Before this, every fresh copy of the Worker re-ran
+  // the whole setup during someone's login, and one hiccup in any step made the login fail.
+  if (await savedSchemaVersion(env.DB) !== SCHEMA_VERSION) {
+    await applySchema(env.DB);
+    if (env.SEED_DEMO_USER === "true") {
+      await env.DB.prepare(
+        "INSERT OR IGNORE INTO users (id, email, password_hash, created_at) VALUES (?, ?, ?, ?)"
+      ).bind(randomId(), DEMO_EMAIL, await hashPassword(DEMO_PASSWORD), (/* @__PURE__ */ new Date()).toISOString()).run();
+    }
+    // Written last, so a setup that stops halfway is run again next time.
+    await env.DB.prepare(
+      "INSERT INTO app_info (name, value) VALUES ('schema', ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value"
+    ).bind(SCHEMA_VERSION).run();
   }
-  await schemaPromise;
+  databaseReady = true;
+}
+async function savedSchemaVersion(db) {
+  try {
+    const row = await db.prepare("SELECT value FROM app_info WHERE name = 'schema'").first();
+    return row?.value ?? "";
+  } catch (error) {
+    // The very first run: the table that holds the marker doesn't exist yet.
+    if (/no such table/i.test(String(error?.message))) return "";
+    throw error;
+  }
 }
 __name(prepareDatabase, "prepareDatabase");
 
@@ -1214,7 +1226,7 @@ var index_default = {
       if (message === "SESSION_SECRET is missing") {
         return errorJson("Server is missing SESSION_SECRET.", 500);
       }
-      console.error("worker_error", { message });
+      console.error("worker_error", { path: new URL(request.url).pathname, message });
       return errorJson("Something went wrong. Try again.", 500);
     }
   }

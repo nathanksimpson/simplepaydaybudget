@@ -8,5 +8,7 @@
     { "binding": "DB", "database_name": "payday-budget", "database_id": "6467462f-f1cb-40dd-ad81-8b0b4996e68b" }
   ],
   // Keep SEED_DEMO_USER and other dashboard settings when deploying.
-  "keep_vars": true
+  "keep_vars": true,
+  // Keep server error messages, so a failed login can be looked up in the Cloudflare dashboard.
+  "observability": { "enabled": true }
 }

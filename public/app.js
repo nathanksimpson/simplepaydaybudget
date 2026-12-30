@@ -65,12 +65,19 @@ const currencySelect = (name, value) => `<select name="${name}" aria-label="Curr
 // ---------- talking to the server ----------
 async function api(path, method = "GET", body) {
   if (demo) return demoApi(path, method, body);
-  const response = await fetch(path, {
+  const send = () => fetch(path, {
     method,
     credentials: "same-origin",
     headers: { "content-type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
+  // Loading and logging in are safe to repeat, so a brief server or signal hiccup gets one more try.
+  const repeatable = method === "GET" || path === "/api/login";
+  let response = await send().catch((error) => { if (!repeatable) throw error; });
+  if (repeatable && (!response || response.status >= 500)) {
+    await new Promise((done) => setTimeout(done, 800));
+    response = await send();
+  }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw Object.assign(new Error(data.error || "Couldn't reach Payday. Check your connection."), { status: response.status });
   return data;
@@ -892,14 +899,18 @@ async function submitAuth(f) {
   const button = $("#auth-submit");
   if (!/^\S+@\S+\.\S+$/.test(f.get("email").trim())) return authError("Enter your email address.");
   if (f.get("password").length < 8) return authError(authMode === "login" ? "Enter your password. It has at least 8 characters." : "Use at least 8 characters for your password.");
+  const label = button.textContent;
   button.disabled = true;
+  button.textContent = authMode === "login" ? "Logging in…" : "Creating account…";
+  authError("");
   try {
     const { user } = await api(authMode === "login" ? "/api/login" : "/api/register", "POST", { email: f.get("email"), password: f.get("password") });
     $("#auth-form").reset();
     await enter(user.email);
   } catch (error) {
-    authError(error.message);
+    authError(error instanceof TypeError ? "Can't reach Payday. Check your connection and try again." : error.message);
   }
+  button.textContent = label;
   button.disabled = false;
 }
 $("#show-password").onchange = (e) => { $("#auth-form").password.type = e.target.checked ? "text" : "password"; };
