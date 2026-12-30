@@ -1,7 +1,7 @@
 import { AUTH_COLUMNS, AUTH_SCHEMA, fromAnotherSite, getSessionUser, handleAccount, handlePublicAuth, withProtection } from "./auth.js";
 import { BUDGETS_SCHEMA, MAIN, findBudget, handleBudgets, readExtra, writeExtra } from "./budgets.js";
 import { handlePeople } from "./people.js";
-import { SPENDING_SCHEMA, handleAlert, handleAlertKey, handleDismissUnread, handleSpending } from "./spending.js";
+import { COPY_OLD_KEYS, SPENDING_SCHEMA, handleAlert, handleAlertKey, handleDismissUnread, handleSpending } from "./spending.js";
 var __defProp = Object.defineProperty;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
 
@@ -946,7 +946,7 @@ CREATE INDEX IF NOT EXISTS idx_preview_incomes_user ON preview_incomes(user_id);
 CREATE INDEX IF NOT EXISTS idx_preview_expenses_user ON preview_expenses(user_id);
 `;
 // Raise this number whenever the tables or columns below change. It makes the setup run once more.
-var SCHEMA_VERSION = "10";
+var SCHEMA_VERSION = "11";
 var databaseReady = false;
 // Every column added since the first version: table, column, type.
 var ADDED_COLUMNS = [
@@ -975,6 +975,7 @@ var ADDED_COLUMNS = [
   ["spending", "bill_id", "TEXT NOT NULL DEFAULT ''"],
   ["spending", "budget_id", "TEXT NOT NULL DEFAULT 'main'"],
   ["alert_keys", "budget_id", "TEXT NOT NULL DEFAULT 'main'"],
+  ["unread_alerts", "budget_id", "TEXT NOT NULL DEFAULT 'main'"],
   ["budgets", "name", "TEXT NOT NULL DEFAULT ''"],
   ["budgets", "quick_buttons", "TEXT NOT NULL DEFAULT '[]'"],
   ["budgets", "card_statements", "TEXT NOT NULL DEFAULT '{}'"],
@@ -983,7 +984,7 @@ var ADDED_COLUMNS = [
   ["budgets", "preview_leftover", "INTEGER"],
   ...AUTH_COLUMNS
 ];
-async function applySchema(db) {
+async function applySchema(db, from) {
   // A batch is one trip to the database, however many statements are in it.
   await db.batch(`${SCHEMA_SQL};${SPENDING_SCHEMA};${BUDGETS_SCHEMA};${AUTH_SCHEMA}`.split(";").map((part) => part.trim()).filter(Boolean).map((sql) => db.prepare(sql)));
   const tables = [...new Set(ADDED_COLUMNS.map(([table]) => table))];
@@ -995,6 +996,7 @@ async function applySchema(db) {
   for (const [table, column, definition] of ADDED_COLUMNS) {
     if (!have.has(`${table}.${column}`)) await addColumnIfMissing(db, table, column, definition);
   }
+  if (from < 10) await db.batch(COPY_OLD_KEYS.map((sql) => db.prepare(sql)));
 }
 __name(applySchema, "applySchema");
 async function addColumnIfMissing(db, table, column, definition) {
@@ -1010,8 +1012,9 @@ async function prepareDatabase(env) {
   if (databaseReady) return;
   // One quick look-up instead of 38 setup steps. Before this, every fresh copy of the Worker re-ran
   // the whole setup during someone's login, and one hiccup in any step made the login fail.
-  if (await savedSchemaVersion(env.DB) !== SCHEMA_VERSION) {
-    await applySchema(env.DB);
+  const saved = await savedSchemaVersion(env.DB);
+  if (saved !== SCHEMA_VERSION) {
+    await applySchema(env.DB, Number(saved));
     // Written last, so a setup that stops halfway is run again next time.
     await env.DB.prepare(
       "INSERT INTO app_info (name, value) VALUES ('schema', ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value"
@@ -1060,7 +1063,7 @@ async function route(request, env) {
   if (url.pathname === "/api/spending" || url.pathname.startsWith("/api/spending/")) {
     return handleSpending(request, env, user, CURRENCIES, budgetId);
   }
-  if (url.pathname === "/api/alert-key" && ["POST", "PUT", "DELETE"].includes(request.method)) {
+  if (url.pathname === "/api/alert-key" && ["POST", "DELETE"].includes(request.method)) {
     return handleAlertKey(request, env, user, budgetId);
   }
   if (url.pathname.startsWith("/api/unread/") && request.method === "DELETE") {

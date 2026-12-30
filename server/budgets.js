@@ -93,7 +93,9 @@ export async function handleBudgets(request, env, user) {
     if (!(await ownsBudget(env, user.id, id))) return reply({ error: "That budget was already deleted." }, 404);
     await env.DB.batch([
       env.DB.prepare("DELETE FROM spending WHERE user_id = ? AND budget_id = ?").bind(user.id, id),
-      env.DB.prepare("UPDATE alert_keys SET budget_id = 'main' WHERE user_id = ? AND budget_id = ?").bind(user.id, id),
+      // Its phone key goes too, so that bank's alerts don't start landing in another budget.
+      env.DB.prepare("DELETE FROM budget_keys WHERE user_id = ? AND budget_id = ?").bind(user.id, id),
+      env.DB.prepare("DELETE FROM unread_alerts WHERE user_id = ? AND budget_id = ?").bind(user.id, id),
       env.DB.prepare("DELETE FROM extra_budgets WHERE id = ? AND user_id = ?").bind(id, user.id),
     ]);
     return reply({ ok: true });
