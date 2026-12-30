@@ -249,6 +249,9 @@ h2:focus { outline: none; }
   .nav button[aria-current] { background: none; color: var(--green-ink); }
   .nav svg { display: block; }
   .wide-only { display: none; }
+  .head { gap: 8px; }
+  .head h1 { font-size: 25px; }
+  .head button { padding: 0 12px; }
   .hero { padding: 22px 20px 18px; }
   .strip { height: 74px; gap: 2px; margin-top: 16px; }
   .hero-form { grid-template-columns: 1fr; }
