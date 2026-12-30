@@ -1,6 +1,6 @@
 // Spending log, phone key, and the address phones send card payment alerts to.
 import { parseAlert } from "../public/alerts.js";
-import { CARD_LATE_DAYS, addDays, cardIsSet, daysBetween, nextCardDue, parseYMD } from "../public/calc.js";
+import { CARD_LATE_DAYS, addDays, cardIsSet, daysBetween, nextCardDue, parseYMD, ymd } from "../public/calc.js";
 import { balanceSetAt, cardDates, checkCardDigits, listBudgets, ownsBudget, startClock } from "./budgets.js";
 
 export const SPENDING_SCHEMA = `
@@ -91,6 +91,7 @@ const toRow = (row) => ({
   source: row.source,
   category: row.category || "",
   billId: row.bill_id || "",
+  covers: JSON.parse(row.covers || "[]"),
 });
 
 function cleanSpend(raw, currencies) {
@@ -107,6 +108,7 @@ function cleanSpend(raw, currencies) {
       installments: Math.min(36, Math.max(1, Math.round(Number(raw.installments)) || 1)),
       category: String(raw.category ?? "").trim().slice(0, 64),
       billId: String(raw.billId ?? "").trim().slice(0, 64),
+      covers: Array.isArray(raw.covers) ? raw.covers.filter((id) => typeof id === "string" && id.length <= 64).slice(0, 500) : [],
     },
   };
 }
@@ -154,9 +156,9 @@ export async function handleSpending(request, env, user, currencies, budgetId) {
   if (request.method === "POST" && !id) {
     const newId = crypto.randomUUID();
     await env.DB.prepare(
-      `INSERT INTO spending (id, user_id, name, amount, currency, spent_at, method, installments, category, bill_id, budget_id, source, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'typed', ?)`,
-    ).bind(newId, user.id, data.name, data.amount, data.currency, data.spentAt, data.method, data.installments, data.category, data.billId, budgetId, new Date().toISOString()).run();
+      `INSERT INTO spending (id, user_id, name, amount, currency, spent_at, method, installments, category, bill_id, covers, budget_id, source, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'typed', ?)`,
+    ).bind(newId, user.id, data.name, data.amount, data.currency, data.spentAt, data.method, data.installments, data.category, data.billId, JSON.stringify(data.covers), budgetId, new Date().toISOString()).run();
     const now = LOCAL_TIME.test(String(raw.now)) ? raw.now : koreaNow();
     await startBalanceClock(env, user.id, budgetId, data.spentAt, now);
     const setAt = await balanceSetAt(env, user.id, budgetId);
@@ -167,8 +169,8 @@ export async function handleSpending(request, env, user, currencies, budgetId) {
     const moveTo = typeof raw.moveTo === "string" && raw.moveTo ? raw.moveTo : budgetId;
     if (!(await ownsBudget(env, user.id, moveTo))) return reply({ error: "That budget was deleted." }, 404);
     const result = await env.DB.prepare(
-      "UPDATE spending SET name = ?, amount = ?, currency = ?, spent_at = ?, method = ?, installments = ?, category = ?, bill_id = ?, budget_id = ? WHERE id = ? AND user_id = ?",
-    ).bind(data.name, data.amount, data.currency, data.spentAt, data.method, data.installments, data.category, data.billId, moveTo, id, user.id).run();
+      "UPDATE spending SET name = ?, amount = ?, currency = ?, spent_at = ?, method = ?, installments = ?, category = ?, bill_id = ?, covers = ?, budget_id = ? WHERE id = ? AND user_id = ?",
+    ).bind(data.name, data.amount, data.currency, data.spentAt, data.method, data.installments, data.category, data.billId, JSON.stringify(data.covers), moveTo, id, user.id).run();
     if (!result.meta.changes) return reply({ error: "That spending was already deleted." }, 404);
     return reply({ ok: true });
   }
@@ -228,6 +230,11 @@ export async function handleAlert(request, env) {
     const day = parseYMD(alert.spentAt);
     const due = nextCardDue(card, addDays(day, -CARD_LATE_DAYS));
     if (!alert.sure && daysBetween(day, due) > 1) return reply({ result: "ignored", reason: "bank" });
+    // You may have marked this payment yourself before the bank's alert arrived.
+    const typed = await env.DB.prepare(
+      "SELECT id FROM spending WHERE user_id = ? AND budget_id = ? AND source = 'typed' AND method = 'cardpay' AND amount = ? AND currency = ? AND substr(spent_at, 1, 10) BETWEEN ? AND ? LIMIT 1",
+    ).bind(userId, budgetId, alert.amount, alert.currency, ymd(addDays(day, -1)), ymd(addDays(day, 1))).first();
+    if (typed) return reply({ result: "duplicate" });
   }
 
   const dayAgo = new Date(Date.now() - 86400 * 1000).toISOString();

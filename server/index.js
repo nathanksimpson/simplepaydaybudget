@@ -973,6 +973,7 @@ var ADDED_COLUMNS = [
   ["budgets", "card_closing_same_month", "INTEGER NOT NULL DEFAULT 0"],
   ["budgets", "check_card_digits", "TEXT NOT NULL DEFAULT ''"],
   ["spending", "bill_id", "TEXT NOT NULL DEFAULT ''"],
+  ["spending", "covers", "TEXT NOT NULL DEFAULT '[]'"], // which purchases an early card payment was for
   ["spending", "budget_id", "TEXT NOT NULL DEFAULT 'main'"],
   ["alert_keys", "budget_id", "TEXT NOT NULL DEFAULT 'main'"],
   ["unread_alerts", "budget_id", "TEXT NOT NULL DEFAULT 'main'"],

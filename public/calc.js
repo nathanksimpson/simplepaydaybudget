@@ -105,7 +105,7 @@ export function cardBills(budget, spending, convert, today = null) {
     if (!bills.has(key)) {
       const s = statements[key];
       const typed = s ? convert(s.amount, s.currency) : null;
-      bills.set(key, { key, due, ...cardPeriod(budget, due), statement: typed == null ? null : { amount: typed, at: s.at }, tracked: 0, after: 0, inBills: 0, items: [], payments: [], paid: 0, settled: false });
+      bills.set(key, { key, due, ...cardPeriod(budget, due), statement: typed == null ? null : { amount: typed, at: s.at }, tracked: 0, after: 0, inBills: 0, items: [], payments: [], paid: 0, paidSince: 0, covered: new Set(), settled: false });
     }
     return bills.get(key);
   };
@@ -144,15 +144,18 @@ export function cardBills(budget, spending, convert, today = null) {
       while (get(due).settled) due = nextCardDue(budget, addDays(due, 1));
       bill = get(due);
     }
-    const left = bill.amount - bill.paid;
+    const left = bill.amount - bill.paidSince;
     bill.paid += value;
+    // A total you typed after paying already has that payment taken off, as it is in the card's app.
+    if (!bill.statement || item.spentAt > bill.statement.at) bill.paidSince += value;
+    for (const id of item.covers || []) bill.covered.add(id);
     bill.payments.push(item);
     // On or after the due date the bank takes the whole bill, even if Payday's total was a little off.
-    if (bill.paid >= bill.amount - 1 || (day >= bill.due && value >= left * 0.5)) bill.settled = true;
+    if (bill.paidSince >= bill.amount - 1 || (day >= bill.due && value >= left * 0.5)) bill.settled = true;
   }
   for (const bill of bills.values()) {
     bill.count = bill.items.length;
-    bill.remaining = bill.settled ? 0 : Math.max(0, bill.amount - bill.paid);
+    bill.remaining = bill.settled ? 0 : Math.max(0, bill.amount - bill.paidSince);
   }
   return bills;
 }

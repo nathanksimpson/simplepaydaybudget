@@ -309,3 +309,4 @@ h2:focus { outline: none; }
 .card-past summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; font-weight: 600; }
 .sheet button.row { color: inherit; font: inherit; }
 #card ~ .ask { margin-bottom: 14px; }
+[data-pay-panel] .check-row .text { flex: 1; min-width: 0; overflow-wrap: anywhere; }

@@ -69,3 +69,20 @@ test("a listed bill charged to the card leaves with the card bill, and only once
   // Next month lists Netflix itself, so the card bill there leaves it out.
   assert.equal(calculateNextMonth(plan(o), list, null, D(2027, 1, 5)).out, 13500);
 });
+
+// ---------- paying certain purchases early ----------
+test("ticked purchases are marked as paid and the rest is left", () => {
+  const [tv, bag] = [buy(200000, "2026-12-10"), buy(50000, "2026-12-12")];
+  const b = bill(run([tv, bag, pay(200000, "2027-01-04", { billId: "2027-01-14", covers: [tv.id] })]));
+  assert.deepEqual([[...b.covered], b.remaining], [[tv.id], 50000]);
+});
+test("paying one installment early only covers that month", () => {
+  const sofa = buy(300000, "2026-12-10", { installments: 3 });
+  const r = run([sofa, pay(100000, "2027-01-04", { billId: "2027-01-14", covers: [sofa.id] })]);
+  assert.deepEqual([bill(r).settled, bill(r, "2027-02-14").covered.size, bill(r, "2027-02-14").remaining], [true, 0, 100000]);
+});
+test("a total typed after paying early already has it taken off", () => {
+  const list = [buy(300000, "2026-12-10"), pay(100000, "2027-01-02")];
+  assert.equal(bill(run(list, { cardStatements: said(200000, "2027-01-03T09:00:00") })).remaining, 200000);
+  assert.equal(bill(run(list, { cardStatements: said(300000, "2027-01-01T09:00:00") })).remaining, 200000);
+});

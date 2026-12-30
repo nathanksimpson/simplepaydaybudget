@@ -308,7 +308,7 @@ function renderToday() {
     !demo && !me.hasRecovery && remembered("paydayRecoveryLater") !== email ? `<div class="ask"><p><strong>Save a recovery code.</strong> It's the only way back in if you forget your password.</p><div class="actions"><button class="primary" data-act="recovery">Get my code</button><button class="secondary" data-act="recovery-later">Later</button></div></div>` : "",
     undated.length ? `<div class="ask"><p><strong>${undated.length === 1 ? `${esc(undated[0].name || "One bill")} has no date` : `${undated.length} bills have no date`}</strong>, so ${undated.length === 1 ? "it isn't" : "they aren't"} counted and today's number may be too high.</p><div class="actions"><button class="secondary" data-act="${undated.length === 1 ? "edit-bill" : "go-bills"}" data-id="${esc(undated[0].id)}">Add ${undated.length === 1 ? "a date" : "dates"}</button></div></div>` : "",
     // Once a card bill closes its total is final, so it's worth one check against the real statement.
-    ...r.cardBills.filter((b) => b.closes < today() && b.due >= today() && b.amount > 0 && !cardFinal(b) && !b.settled).slice(0, 1).map((b) => `<div class="ask"><p>Your card bill due <strong>${dateLabel(b.due)}</strong> has closed. Payday makes it <strong>${cash(b.amount)}</strong>. Does your statement say the same?</p><div class="actions"><button class="primary" data-act="card-ok" data-id="${b.key}">Yes</button><button class="secondary" data-act="card-bill" data-id="${b.key}">No, change it</button></div></div>`),
+    ...r.cardBills.filter((b) => b.closes < today() && b.due >= today() && b.amount > 0 && !cardFinal(b) && !b.settled).slice(0, 1).map((b) => `<div class="ask"><p>Your card bill due <strong>${dateLabel(b.due)}</strong> has closed. Payday makes it <strong>${cash(b.remaining)}</strong>${b.paid ? " after what you paid early" : ""}. Does your statement say the same?</p><div class="actions"><button class="primary" data-act="card-ok" data-id="${b.key}">Yes</button><button class="secondary" data-act="card-bill" data-id="${b.key}">No, change it</button></div></div>`),
     ...askIncomes.slice(0, 3).map(({ item, bill }) => `<div class="ask"><p>Was the ${cash(item.amount, item.currency)} from <strong>${esc(item.name)}</strong> your <strong>${esc(bill.name || "Unnamed")}</strong>? It's listed as ${cash(bill.amount, bill.currency)}, so it may be counted twice.</p><div class="actions"><button class="primary" data-act="is-income" data-id="${esc(item.id)}" data-bill="${esc(bill.id)}">Yes, count it once</button><button class="secondary" data-act="not-bill" data-id="${esc(item.id)}">No, it's extra</button></div></div>`),
     ...askBills.slice(0, 3).map(({ item, bill }) => {
       const same = item.amount === bill.amount;
@@ -952,7 +952,7 @@ function editSpend(id) {
     const moveTo = f.get("budget");
     if (moveTo && moveTo !== budgetId) {
       // Bill matches and custom categories belong to the old budget, so they don't move with it.
-      const moved = { ...next, billId: "", category: budget.customExpenseCategories.some((c) => c.id === next.category) ? "" : next.category, method: next.method === "bill" ? "account" : next.method };
+      const moved = { ...next, billId: "", covers: [], category: budget.customExpenseCategories.some((c) => c.id === next.category) ? "" : next.category, method: next.method === "bill" ? "account" : next.method };
       api(at(`/api/spending/${id}`), "PUT", { ...moved, moveTo }).then(() => {
         spending = spending.filter((s) => s.id !== id);
         render();
@@ -986,11 +986,11 @@ function openCardBill(key) {
   if (!b) return;
   const closed = b.closes < today();
   const typed = budget.cardStatements[key];
-  const gap = b.statement ? b.statement.amount + b.after - b.tracked : 0;
+  const gap = b.statement ? b.amount + (b.paid - b.paidSince) - b.tracked : 0;
   const lines = [["Purchases in Payday", b.tracked]];
   if (b.statement) lines.push([cardFinal(b) ? "Your statement" : `Your card app, ${dateLabel(calc.parseYMD(typed.at))}`, b.statement.amount]);
   if (b.after) lines.push(["Bought since then", b.after]);
-  if (b.paid && !b.settled) lines.push(["Paid early", -b.paid]);
+  if (b.paidSince && !b.settled) lines.push([b.statement ? "Paid since then" : "Paid early", -b.paidSince]);
   const note = !b.statement || Math.abs(gap) < 1 ? "" : gap > 0
     ? `${cash(gap)} of this isn't in Payday's list. It could be something bought before you started, a fee, or a missed alert.`
     : `Payday's list is ${cash(-gap)} higher. Look for something cancelled, or bought on another card.`;
@@ -998,10 +998,10 @@ function openCardBill(key) {
   openSheet(`<h2>Card bill due ${dateLabel(b.due)}</h2><p class="soft">Covers ${dateLabel(b.from)} to ${dateLabel(b.closes)}.</p>
     <div class="sum">${lines.map(([l, v]) => `<span>${l}</span><span class="num">${v < 0 ? "−" : ""}${cash(Math.abs(v))}</span>`).join("")}<span class="total">${b.settled ? "Paid" : "Left to pay"}</span><span class="total num">${cash(cardTotal(b))}</span></div>
     ${note ? `<p class="soft">${note}</p>` : ""}
-    ${b.settled ? "" : field(closed ? "Amount on your statement" : "Total so far in your card app", moneyInput("amount", b.statement && typed.currency === budget.displayCurrency ? typed.amount : 0), closed ? "Payday uses this instead of its own total. Leave it empty to go back." : "Include anything bought before you used Payday. New purchases are added on top.")}
+    ${b.settled ? "" : field(closed ? "Left to pay on your statement" : "Left to pay so far in your card app", moneyInput("amount", b.statement && typed.currency === budget.displayCurrency ? typed.amount : 0), closed ? "Payday uses this instead of its own total. Leave it empty to go back." : "Include anything bought before you used Payday. Later purchases are added, and later payments taken off.")}
     ${b.settled ? "" : `<button type="button" class="secondary" data-act="card-pay" data-id="${key}">${closed ? "Mark as paid" : "I paid some early"}</button>`}
-    ${b.payments.map((p) => `<button type="button" class="row" data-act="edit-spend" data-id="${esc(p.id)}"><span class="text"><span>Payment</span><span class="soft">${dayLabel(calc.parseYMD(p.spentAt))}${p.source === "alert" ? ", from an alert" : ""}</span></span><span class="amount num">${cash(p.amount, p.currency)}</span></button>`).join("")}
-    ${items.length ? `<h3 style="margin-top:18px">Purchases</h3>${items.map(({ item, share, part }) => `<button type="button" class="row" data-act="edit-spend" data-id="${esc(item.id)}"><span class="text"><span>${esc(item.name || "Spending")}</span><span class="soft">${[dayLabel(calc.parseYMD(item.spentAt)), item.installments > 1 ? `payment ${part} of ${item.installments}` : "", item.bill ? `your ${esc(item.bill.name)} bill` : ""].filter(Boolean).join(", ")}</span></span><span class="amount num">${cash(share)}</span></button>`).join("")}` : ""}
+    ${b.payments.map((p) => `<button type="button" class="row" data-act="edit-spend" data-id="${esc(p.id)}"><span class="text"><span>Payment</span><span class="soft">${dayLabel(calc.parseYMD(p.spentAt))}${p.covers?.length ? `, for ${plural(p.covers.length, "purchase")}` : ""}${p.source === "alert" ? ", from an alert" : ""}</span></span><span class="amount num">${cash(p.amount, p.currency)}</span></button>`).join("")}
+    ${items.length ? `<h3 style="margin-top:18px">Purchases</h3>${items.map(({ item, share, part }) => `<button type="button" class="row" data-act="edit-spend" data-id="${esc(item.id)}"><span class="text"><span>${esc(item.name || "Spending")}</span><span class="soft">${[dayLabel(calc.parseYMD(item.spentAt)), item.installments > 1 ? `payment ${part} of ${item.installments}` : "", item.bill ? `your ${esc(item.bill.name)} bill` : "", b.covered.has(item.id) ? "paid early" : ""].filter(Boolean).join(", ")}</span></span><span class="amount num">${cash(share)}</span></button>`).join("")}` : ""}
     ${b.settled ? `<div class="sheet-foot"><button type="button" class="primary" data-sheet="close">Close</button></div>` : foot("Save")}`, (f) => {
     const amount = amountOf(f.get("amount"));
     if (amount && !(b.statement && typed.amount === amount && cardFinal(b) === closed)) budget.cardStatements[key] = { amount, currency: budget.displayCurrency, at: nowText() };
@@ -1009,18 +1009,45 @@ function openCardBill(key) {
     save();
   });
 }
+// Paying a card bill, or part of one early (선결제): tick the purchases you paid for, or type an amount.
 function payCardBill(key) {
   const b = findCardBill(key);
   const closed = b.closes < today();
+  const cents = (n) => Math.round(n * 100) / 100;
+  const open = b.items.filter(({ item }) => !b.covered.has(item.id)).sort((x, y) => y.item.spentAt.localeCompare(x.item.spentAt));
+  const shares = new Map(open.map(({ item, share }) => [item.id, share]));
+  let picking = open.length > 0 && !closed; // after closing, people usually pay the whole thing
   const day = calc.ymd(b.due < today() ? b.due : today());
   openSheet(`<h2>${closed ? "Mark as paid" : "Paid early"}</h2><p class="soft">For the card bill due ${dateLabel(b.due)}. It comes off your balance, unless you've updated your balance since.</p>
-    ${field(`Amount (${budget.displayCurrency})`, moneyInput("amount", closed ? Math.round(b.remaining * 100) / 100 : 0))}
-    ${field("Date", `<input type="date" name="date" value="${day}" max="${calc.ymd(today())}" />`)}${foot("Save")}`, (f) => {
-    const amount = amountOf(f.get("amount"));
-    if (!amount) return "Enter an amount.";
+    ${open.length ? `<div class="segment" role="group" aria-label="What did you pay?"><button type="button" data-pay="pick">Certain purchases</button><button type="button" data-pay="amount">${closed ? "Whole bill or an amount" : "An amount"}</button></div>
+    <div data-pay-panel="pick" data-checklist><div class="check-row"><label><input type="checkbox" data-check-all /><span class="soft">All of them</span></label></div>
+      ${open.map(({ item, share, part }) => `<div class="check-row"><label><input type="checkbox" data-check="${esc(item.id)}" /><span class="text"><span>${esc(item.name || "Spending")}</span><span class="soft">${dayLabel(calc.parseYMD(item.spentAt))}${item.installments > 1 ? `, payment ${part} of ${item.installments}` : ""}</span></span><span class="num">${cash(share)}</span></label></div>`).join("")}</div>` : ""}
+    <div data-pay-panel="amount">${field(`Amount (${budget.displayCurrency})`, moneyInput("amount", closed ? cents(b.remaining) : 0))}</div>
+    ${field("Date you paid", `<input type="date" name="date" value="${day}" max="${calc.ymd(today())}" />`)}${foot("Save")}`, (f) => {
+    const covers = picking ? $$("#sheet [data-check]:checked").map((x) => x.dataset.check) : [];
+    const amount = picking ? cents(covers.reduce((sum, id) => sum + shares.get(id), 0)) : amountOf(f.get("amount"));
+    if (!amount) return picking ? "Tick what you paid for." : "Enter an amount.";
     if (!f.get("date")) return "Pick a date.";
-    addSpend({ amount, name: "Card bill payment", method: "cardpay", currency: budget.displayCurrency, billId: key, spentAt: f.get("date") === calc.ymd(today()) ? nowText() : `${f.get("date")}T12:00:00` });
+    const paidDay = f.get("date");
+    // The bank's alert may have got here first. Then this only says what it was for.
+    const alert = b.payments.find((p) => p.source === "alert" && !p.covers?.length && p.amount === amount && p.currency === budget.displayCurrency && Math.abs(calc.daysBetween(calc.parseYMD(p.spentAt), calc.parseYMD(paidDay))) <= 1);
+    if (alert) {
+      const mine = spending.find((s) => s.id === alert.id);
+      updateSpend({ ...mine, billId: key, covers }).then(() => toast("Matched to the payment your bank reported")).catch((error) => showError(error.message));
+      return;
+    }
+    addSpend({ amount, name: "Card bill payment", method: "cardpay", currency: budget.displayCurrency, billId: key, covers, spentAt: paidDay === calc.ymd(today()) ? nowText() : `${paidDay}T12:00:00` }, `Marked ${cash(amount)} as paid`);
   });
+  const sheet = $("#sheet");
+  const draw = () => {
+    $$("[data-pay]", sheet).forEach((x) => x.setAttribute("aria-pressed", String((x.dataset.pay === "pick") === picking)));
+    $$("[data-pay-panel]", sheet).forEach((x) => { x.hidden = (x.dataset.payPanel === "pick") !== picking; });
+    const total = $$("[data-check]:checked", sheet).reduce((sum, x) => sum + shares.get(x.dataset.check), 0);
+    $(".sheet-foot .primary", sheet).textContent = picking && total ? `Mark ${cash(total)} as paid` : "Save";
+  };
+  $$("[data-pay]", sheet).forEach((x) => { x.onclick = () => { picking = x.dataset.pay === "pick"; draw(); }; });
+  $("form", sheet).addEventListener("change", () => setTimeout(draw)); // after "all" and Shift-click have ticked the rest
+  draw();
 }
 
 function chooseBudget() {
@@ -1242,7 +1269,7 @@ const actions = {
   "card-dates": cardDates,
   "card-bill": (id) => openCardBill(id),
   "card-pay": (id) => payCardBill(id),
-  "card-ok": (id) => { const b = findCardBill(id); budget.cardStatements[id] = { amount: Math.round(b.amount * 100) / 100, currency: budget.displayCurrency, at: nowText() }; save(); },
+  "card-ok": (id) => { const b = findCardBill(id); budget.cardStatements[id] = { amount: Math.round(b.remaining * 100) / 100, currency: budget.displayCurrency, at: nowText() }; save(); },
   "add-bill": () => editItem("expenses"),
   "edit-bill": (id) => editItem("expenses", id),
   "add-income": () => editItem("incomes"),
