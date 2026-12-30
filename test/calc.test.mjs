@@ -76,3 +76,29 @@ test("spending in the same second as a balance update still counts", () => {
   const b = base({ currentBalance: 260000, balanceSetAt: "2026-12-30T08:00:00" });
   assert.equal(calculate(b, [buy(4000, "2026-12-30T08:00:00")], null, today).leftToday, 6000);
 });
+const salary = { id: "pay", name: "Salary", amount: 2600000, payDate: "2026-01-25", recurring: "monthly", currency: "KRW", category: "paycheck" };
+test("listed pay starts the new pay period by itself", () => {
+  const b = base({ currentBalance: 100000, balanceSetAt: "2026-12-20T08:00:00", incomes: [salary] });
+  const r = calculate(b, [buy(40000, "2026-12-22T10:00:00")], null, today);
+  assert.equal(r.balanceIsOld, false);
+  assert.equal(r.balanceNow, 2660000);
+  assert.deepEqual([r.newPay.amount, r.newPay.balance, r.newPay.paidIds], [2600000, 2660000, []]);
+  assert.equal(r.perDay, 2660000 / 26, "pay due on the next payday isn't counted early");
+});
+test("on payday itself, pay can be marked as in the balance and isn't added twice", () => {
+  const day = D(2026, 12, 25);
+  const b = base({ currentBalance: 100000, balanceSetAt: "2026-12-20T08:00:00", incomes: [salary] });
+  const r = calculate(b, [], null, day);
+  assert.deepEqual([r.newPay.balance, r.newPay.paidIds, r.leftover], [2700000, ["pay"], 2700000]);
+  const after = calculate({ ...b, currentBalance: 2700000, balanceSetAt: "2026-12-25T10:00:00", balancePaidIds: ["pay"] }, [], null, day);
+  assert.deepEqual([after.leftover, after.newPay], [2700000, null]);
+  assert.equal(calculate({ ...b, currentBalance: 2700000, balanceSetAt: "2026-12-25T10:00:00", balancePaidIds: ["pay"] }, [], null, today).leftover, 2700000);
+});
+test("other income doesn't count as pay", () => {
+  const b = base({ currentBalance: 1, balanceSetAt: "2026-12-20T08:00:00", incomes: [{ ...salary, category: "side-hustle" }] });
+  assert.equal(calculate(b, [], null, today).balanceIsOld, true);
+});
+test("next month uses repeating pay, unless different pay is typed for it", () => {
+  assert.equal(calculateNextMonth(base({ incomes: [salary] }), [], null, today).income, 2600000);
+  assert.equal(calculateNextMonth(base({ incomes: [salary], previewIncomes: [{ id: "x", amount: 3000000, payDate: "", recurring: "none", currency: "KRW", category: "paycheck" }] }), [], null, today).income, 3000000);
+});

@@ -143,6 +143,7 @@ export function calculate(budget, spending, rates, today) {
   }
   for (const income of budget.incomes) {
     for (const day of occurrences(income.payDate, income.recurring, start, until)) {
+      if (alreadyPaid(income.id, day)) continue;
       events.push({ kind: "income", id: income.id, name: income.name, category: income.category, day, amount: inMain(income.amount, income.currency) });
     }
   }
@@ -195,6 +196,14 @@ export function calculate(budget, spending, rates, today) {
   const laterPerDay = days > 1 ? free / (days - 1) : 0;
   const weekDays = Math.min(Math.max(0, 6 - today.getDay()), Math.max(0, days - 1));
 
+  // If your pay is listed and has come in since the balance was set, the new pay period starts by itself.
+  // Pay can land a few days early (before a weekend or holiday), so allow for that.
+  const periodPassed = Boolean(clock && lastPayday && start < lastPayday);
+  const pay = periodPassed
+    ? events.filter((e) => e.kind === "income" && e.category === "paycheck" && e.day <= today && Math.abs(daysBetween(e.day, lastPayday)) <= 5)
+    : [];
+  const payToday = pay.filter((e) => !done(e));
+
   return {
     payday, lastPayday, days, balanceNow, leftover, savings, free, perDay, spentToday, laterToday, leftToday,
     // Tomorrow onwards, if nothing more is spent today.
@@ -204,7 +213,13 @@ export function calculate(budget, spending, rates, today) {
     upcoming: ahead,
     cardBills: [...bills.values()].sort((a, b) => a.due - b.due),
     // A payday has passed since the balance was last typed in, so it needs a fresh number.
-    balanceIsOld: Boolean(clock && lastPayday && start < lastPayday),
+    balanceIsOld: periodPassed && !pay.length,
+    newPay: pay.length ? {
+      amount: pay.reduce((sum, e) => sum + e.amount, 0),
+      day: pay[pay.length - 1].day,
+      balance: balanceNow + payToday.reduce((sum, e) => sum + e.amount, 0),
+      paidIds: payToday.map((e) => e.id),
+    } : null,
     missing: [...missing],
     counts,
   };
@@ -227,6 +242,15 @@ function timesInMonth(item, dateField, start, end) {
   if (item.recurring === "none" || !item[dateField]) return 1;
   return occurrences(item[dateField], item.recurring, start, end).length;
 }
+// Repeating income counts next month without typing it again, unless you've entered different pay for that month.
+export function regularIncome(budget, today) {
+  const { start, end } = nextMonth(today);
+  const typedPay = budget.previewIncomes.some((i) => i.category === "paycheck");
+  return budget.incomes
+    .filter((i) => i.recurring !== "none" && !(typedPay && i.category === "paycheck"))
+    .map((i) => ({ ...i, times: occurrences(i.payDate, i.recurring, start, end).length }))
+    .filter((i) => i.times);
+}
 export function calculateNextMonth(budget, spending, rates, today) {
   const { start, end } = nextMonth(today);
   const convert = makeConvert(rates, budget.displayCurrency);
@@ -236,7 +260,8 @@ export function calculateNextMonth(budget, spending, rates, today) {
     if (value == null) missing.add(item.currency);
     return value ?? 0;
   };
-  const income = budget.previewIncomes.reduce((sum, item) => sum + total(item, item.amount, "payDate"), 0);
+  const income = budget.previewIncomes.reduce((sum, item) => sum + total(item, item.amount, "payDate"), 0)
+    + regularIncome(budget, today).reduce((sum, item) => sum + total(item, item.amount, "payDate"), 0);
   const byCategory = new Map();
   let out = 0;
   const spend = (category, value) => {

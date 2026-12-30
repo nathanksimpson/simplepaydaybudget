@@ -88,3 +88,18 @@ test("extra budgets are separate, private, and leave the first one alone", async
   const after = await call("GET", "/api/spending");
   assert.deepEqual([after.spending.length, after.budgets.length, after.alertKey.budgetId], [1, 1, "main"]);
 });
+
+test("one-tap buttons are saved, cleaned up, and survive a page that doesn't know about them", async () => {
+  const db = newDb();
+  const worker = await freshWorker();
+  const cookie = (await worker.fetch(post("/api/register", who), env(db))).headers.get("set-cookie").split(";")[0];
+  const call = async (method, path, body) => (await worker.fetch(new Request(`https://payday.test${path}`, { method, headers: { Cookie: cookie }, body: body && JSON.stringify(body) }), env(db))).json();
+  const { budget } = await call("POST", "/api/budgets", { name: "Two" });
+  for (const path of ["/api/budget", `/api/budget?budget=${budget.id}`]) {
+    await call("PUT", path, { displayCurrency: "KRW", quickButtons: [{ name: "Bus", amount: 1500, currency: "KRW" }, { name: "" }, { name: "Odd", amount: -5, currency: "???", method: "gold" }], hideRepeats: true });
+    await call("PUT", path, { displayCurrency: "KRW" });
+    const b = await call("GET", path);
+    assert.deepEqual(b.quickButtons.map(({ id, ...x }) => x), [{ name: "Bus", amount: 1500, currency: "KRW", method: "account" }, { name: "Odd", amount: 0, currency: "KRW", method: "account" }]);
+    assert.equal(b.hideRepeats, true);
+  }
+});

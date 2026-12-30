@@ -143,6 +143,8 @@ export function cleanBudget(raw) {
     cardClosingDay: day(d.cardClosingDay, 31) || 31,
     cardClosingSameMonth: Boolean(d.cardClosingSameMonth),
     checkCardDigits: text(d.checkCardDigits, 4),
+    quickButtons: list(d.quickButtons).slice(0, 12).map((b) => ({ id: text(b?.id, 64) || newId(), name: text(b?.name), amount: money(b?.amount), currency: oneOf(b?.currency, CODES, currency), method: oneOf(b?.method, ["account", "credit"], "account") })).filter((b) => b.name),
+    hideRepeats: Boolean(d.hideRepeats),
   };
 }
 
@@ -189,7 +191,8 @@ export function sampleData(today) {
         bill("Gas and electric", 61000, 11, "utilities", "home"), bill("Phone", 45000, 3, "utilities"),
         bill("Health insurance", 78000, 14, "insurance"), bill("Netflix", 13500, 2, "subscriptions"),
       ],
-      previewIncomes: [{ name: "Salary", amount: 2700000, category: "paycheck", currency: "KRW" }],
+      incomes: [{ name: "Salary", amount: 2700000, payDate: on(19), recurring: "monthly", category: "paycheck", currency: "KRW" }],
+      quickButtons: [{ name: "Bus", amount: 1500, currency: "KRW" }, { name: "Convenience store", amount: 0, currency: "KRW" }],
     }),
     spending: [
       buy("NETFLIX.COM", 13500, 0, "00:02", "credit", "alert"), buy("Coffee", 4500, 0, "00:01"), buy("SKT", 45000, -1, "19:40", "account", "alert"), buy("Emart", 38200, -1, "19:12", "account", "alert"), buy("Lunch", 9000, -1, "12:20"), buy("Bus card top-up", 20000, -1, "08:05"),

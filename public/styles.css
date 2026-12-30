@@ -105,6 +105,8 @@ input[type=checkbox] { width: 20px; height: 20px; margin: 0; accent-color: var(-
 .repeats:empty { display: none; }
 .repeats button { min-height: 44px; padding: 0 14px; border: 1px solid var(--line); border-radius: 22px; background: var(--surface); max-width: 100%; }
 .repeats button:hover { border-color: var(--green-ink); }
+.repeats .edit-chip { border-style: dashed; background: none; color: var(--green-ink); font-weight: 600; }
+.edit-row .row { border: 0; }
 .repeats button:disabled { opacity: .5; }
 
 /* ---- spending by month ---- */

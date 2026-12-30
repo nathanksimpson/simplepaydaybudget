@@ -305,6 +305,7 @@ function renderToday() {
   const notes = [
     me.notice ? `<div class="ask"><p><strong>${me.notice.kind === "password" ? "Your password was reset" : "Two-step login was turned off"}</strong> by the owner of this app on ${dateLabel(new Date(me.notice.at))}. If you didn't ask for that, change your password and tell them.</p><div class="actions"><button class="secondary" data-act="notice-ok">OK, I know</button></div></div>` : "",
     !demo && !me.hasRecovery && remembered("paydayRecoveryLater") !== email ? `<div class="ask"><p><strong>Save a recovery code.</strong> It's the only way back in if you forget your password.</p><div class="actions"><button class="primary" data-act="recovery">Get my code</button><button class="secondary" data-act="recovery-later">Later</button></div></div>` : "",
+    budget.scheduleMode === "recurring" && !hasPay() && remembered("paydayPayLater") !== budgetId ? `<div class="ask"><p><strong>Add your pay</strong> and Payday starts each new pay period for you, instead of asking for your balance.</p><div class="actions"><button class="primary" data-act="add-income">Add my pay</button><button class="secondary" data-act="pay-later">Not now</button></div></div>` : "",
     undated.length ? `<div class="ask"><p><strong>${undated.length === 1 ? `${esc(undated[0].name || "One bill")} has no date` : `${undated.length} bills have no date`}</strong>, so ${undated.length === 1 ? "it isn't" : "they aren't"} counted and today's number may be too high.</p><div class="actions"><button class="secondary" data-act="${undated.length === 1 ? "edit-bill" : "go-bills"}" data-id="${esc(undated[0].id)}">Add ${undated.length === 1 ? "a date" : "dates"}</button></div></div>` : "",
     ...askBills.slice(0, 3).map(({ item, bill }) => {
       const same = item.amount === bill.amount;
@@ -325,8 +326,12 @@ function renderQuick() {
     when.dataset.today = calc.ymd(today());
     when.innerHTML = options(Array.from({ length: 7 }, (_, i) => { const d = calc.addDays(today(), -i); return [calc.ymd(d), dayLabel(d)]; }), calc.ymd(today()));
   }
-  const usual = repeats(counted, calc.ymd(calc.addDays(today(), -90)));
-  $("#repeats").innerHTML = usual.map((u) => `<button type="button" data-act="repeat" data-id="${esc(u.id)}">${esc(u.name)} <strong class="num">${cash(u.amount, u.currency)}</strong></button>`).join("");
+  const mine = budget.quickButtons;
+  const isMine = (u) => mine.some((m) => m.name.toLowerCase() === u.name.toLowerCase() && m.amount === u.amount);
+  const usual = budget.hideRepeats ? [] : repeats(counted, calc.ymd(calc.addDays(today(), -90))).filter((u) => !isMine(u));
+  const chip = (b, act) => `<button type="button" data-act="${act}" data-id="${esc(b.id)}">${esc(b.name)}${b.amount ? ` <strong class="num">${cash(b.amount, b.currency)}</strong>` : ""}</button>`;
+  $("#repeats").innerHTML = mine.map((m) => chip(m, "quick-button")).join("") + usual.map((u) => chip(u, "repeat")).join("")
+    + `<button type="button" class="edit-chip" data-act="quick-edit">${mine.length || usual.length ? "Edit buttons" : "Add a one-tap button"}</button>`;
 }
 // Purchases for an earlier day are stamped at noon, since the exact time isn't known.
 function chosenTime() {
@@ -343,11 +348,12 @@ function addedMessage(item) {
 function heroHtml(r) {
   if (!r.payday) {
     const passed = r.lastPayday && budget.scheduleMode === "manual";
-    return `<h1>${passed ? "Payday came. When's the next one?" : "Two things and you're set up"}</h1>
+    return `<h1>${passed ? "Payday came. When's the next one?" : "A few numbers and you're set up"}</h1>
       <form class="hero-form" data-form="setup">
         ${field("Next payday", `<input type="date" name="date" required min="${calc.ymd(calc.addDays(today(), 1))}" />`)}
         ${field("You're paid", `<select name="repeat">${options(REPEATS, budget.scheduleMode === "recurring" ? budget.recurrenceType : "monthly")}</select>`)}
         ${field(`In your account now (${budget.displayCurrency})`, moneyInput("balance", budget.currentBalance))}
+        ${hasPay() ? "" : field("Your usual pay (optional)", moneyInput("pay", 0))}
         <button class="gold">Show what I can spend</button>
       </form>`;
   }
@@ -372,7 +378,9 @@ function heroHtml(r) {
   if (r.missing.length) parts.push(`${esc(r.missing.join(", "))} amounts aren't counted ${ratesFailed ? "because exchange rates didn't load" : "until exchange rates load"}.`);
 
   let ask = "";
-  if (!budget.balanceSetAt) {
+  if (r.newPay) {
+    ask = `<div class="hero-check"><span>Your pay of ${cash(r.newPay.amount)} on ${dateLabel(r.newPay.day)} is counted. Is ${cash(Math.max(0, r.newPay.balance))} in your account now?</span><button class="link" data-act="pay-ok">Yes, that's right</button><button class="link" data-act="balance">No, update it</button></div>`;
+  } else if (!budget.balanceSetAt) {
     ask = `<div class="hero-check"><span>Is ${cash(budget.currentBalance)} still your account balance?</span><button class="link" data-act="balance-ok">Yes, that's right</button><button class="link" data-act="balance">No, update it</button></div>`;
   }
   return `<h1>${over ? "Over for today by" : "You can spend today"}</h1>
@@ -481,12 +489,12 @@ function renderBills() {
   const r = calc.calculate(budget, counted, rates, today());
   const nextCard = r.cardBills.find((b) => b.due >= today());
   $("#screen-bills").innerHTML = `
-    <div class="head"><h1>Bills</h1><button class="secondary" data-act="groups">Edit groups</button><button class="primary" data-act="add-bill">Add bill</button></div>
+    <div class="head"><h1>Money in</h1><button class="${budget.incomes.length ? "secondary" : "primary"}" data-act="add-income">Add income</button></div>
+    ${budget.incomes.length ? `<div class="panel"><div class="bill-list" data-incomes>${budget.incomes.map((i) => billRow(i, "income")).join("")}</div></div>` : `<p class="soft">Add your salary and anything else that comes in. If it repeats, Payday starts each new pay period for you.</p>`}
+    <div class="head section"><h1>Bills</h1><button class="secondary" data-act="groups">Edit groups</button><button class="primary" data-act="add-bill">Add bill</button></div>
     ${nextCard ? `<div class="panel"><div class="row"><span class="dot" style="--cat:var(--blue)"></span><span class="text"><span>Credit card bill</span><span class="soft">Due ${dateLabel(nextCard.due)}, added up from ${plural(nextCard.count, "purchase")}</span></span><span class="amount num">${cash(nextCard.amount)}</span></div></div>` : ""}
     ${budget.expenses.length ? `<div id="bill-groups">${groupsHtml(budget.expenses, "bill")}</div>` : `<p class="empty">Add rent, phone, insurance and anything else that comes out regularly. Payday sets the money aside so today's number is safe to spend.</p>`}
-    <section class="section"><div class="head"><h2>Extra money coming in</h2><button class="secondary" data-act="add-income">Add income</button></div>
-      <p class="soft">Only for money you expect before payday, like a refund or side work. Your salary goes into your balance when you're paid.</p>
-      ${budget.incomes.length ? `<div class="panel" style="margin-top:12px"><div class="bill-list" data-incomes>${budget.incomes.map((i) => billRow(i, "income")).join("")}</div></div>` : ""}</section>`;
+    `;
 }
 
 // ---------- next month ----------
@@ -518,8 +526,8 @@ function renderNext() {
           ${r.left > 0 ? `<span class="soft">Each day for ${r.days} days</span><span class="soft num">${cash(r.perDay)}</span>` : ""}
         </div></div>
         ${r.missing.length ? `<p class="notice bad" style="margin:12px 0">${esc(r.missing.join(", "))} amounts aren't counted until exchange rates load.</p>` : ""}
-        <div class="section"><div class="head"><h2>Money in</h2><button class="secondary" data-act="add-next-income">Add pay</button></div>
-          <div class="panel">${simple(budget.previewIncomes, "edit-next-income", "income") || `<p class="empty">Add the pay you expect in ${month}.</p>`}
+        <div class="section"><div class="head"><h2>Money in</h2><button class="secondary" data-act="add-next-income">Add for ${month} only</button></div>
+          <div class="panel">${calc.regularIncome(budget, today()).map((i) => `<button class="row" data-act="edit-income" data-id="${esc(i.id)}"><span class="dot" style="--cat:${esc(category(budget, "income", i.category).color)}"></span><span class="text"><span>${esc(i.name || "Unnamed")}</span><span class="soft">Repeats${i.times > 1 ? `, ${i.times} times this month` : ""}</span></span><span class="amount num">${cash(i.amount * i.times, i.currency)}</span></button>`).join("")}${simple(budget.previewIncomes, "edit-next-income", "income") || calc.regularIncome(budget, today()).length ? simple(budget.previewIncomes, "edit-next-income", "income") : `<p class="empty">Add the pay you expect in ${month}.</p>`}
           <div class="check-row" style="border:0"><label for="starting">Left from this pay period</label><input id="starting" class="amount-input" data-money data-starting inputmode="decimal" placeholder="0" value="${grouped(budget.previewStartingBalance)}" /></div></div>
           ${now.payday && now.leftover > 0 ? `<button class="link" style="margin-top:10px" data-act="use-leftover">Use what's left now, ${cash(now.leftover)}</button>` : ""}</div>
         ${bars ? `<div class="section"><h2>Where it goes</h2><div class="bars">${bars}</div></div>` : ""}
@@ -816,6 +824,9 @@ $("#sheet").addEventListener("click", (e) => {
 });
 const onDelete = (fn) => { const b = $("#sheet [data-sheet=delete]"); if (b) b.onclick = () => { closeSheet(); fn(); }; };
 
+// A first income is probably your pay, so start its form with your own payday.
+const payRepeat = () => (budget.scheduleMode === "recurring" && budget.interval === 1 ? budget.recurrenceType : "monthly");
+const hasPay = () => budget.incomes.some((i) => i.category === "paycheck" && i.recurring !== "none");
 const LISTS = {
   expenses: { type: "expense", date: "dueDate", noun: "bill", dateLabel: "Due" },
   incomes: { type: "income", date: "payDate", noun: "income", dateLabel: "Arrives" },
@@ -826,7 +837,7 @@ function editItem(listName, id) {
   const { type, date, noun, dateLabel: when } = LISTS[listName];
   const existing = budget[listName].find((i) => i.id === id);
   if (!existing && budget[listName].length >= 50) return toast("You can have up to 50 here.");
-  const item = existing || { id: newId(), name: "", amount: 0, currency: budget.displayCurrency, recurring: listName === "expenses" ? "monthly" : "none", [date]: "", category: type === "income" ? "paycheck" : "other", ...(type === "expense" ? { groupId: "" } : {}) };
+  const item = existing || { id: newId(), name: "", amount: 0, currency: budget.displayCurrency, recurring: listName === "expenses" ? "monthly" : listName === "incomes" ? payRepeat() : "none", [date]: listName === "incomes" && !budget.incomes.length ? calc.ymd(calc.paydays(budget, today()).next || today()) : "", category: type === "income" ? "paycheck" : "other", ...(type === "expense" ? { groupId: "" } : {}) };
   openSheet(`<h2>${existing ? "Edit" : "Add"} ${noun}</h2>
     ${field("Name", `<input name="name" maxlength="80" value="${esc(item.name)}" ${existing ? "" : "autofocus"} />`)}
     <div class="pair">${field("Amount", moneyInput("amount", item.amount))}${field("Currency", currencySelect("currency", item.currency))}</div>
@@ -854,11 +865,11 @@ function editItem(listName, id) {
 function editBalance() {
   const r = calc.calculate({ ...budget, balanceSetAt: "", balancePaidIds: [] }, counted, rates, today());
   // Only bills due today are uncertain: the balance may or may not already have them taken out.
-  const due = r.upcoming.filter((e) => e.kind !== "income" && calc.daysBetween(today(), e.day) === 0);
+  const due = r.upcoming.filter((e) => calc.daysBetween(today(), e.day) === 0);
   const now = calc.calculate(budget, counted, rates, today()).balanceNow;
   openSheet(`<h2>What's in your account now?</h2>
     ${field(`Balance (${budget.displayCurrency})`, moneyInput("balance", Math.max(0, calc.round2(now)), "autofocus"), "Use the number in your bank app. Payday keeps it up to date from here.")}
-    ${due.length ? `<div data-checklist><p>Due today. Tick any that have already come out.</p>${due.length > 1 ? `<div class="check-row"><label><input type="checkbox" data-check-all /> <span class="soft">All of them</span></label></div>` : ""}${due.map((e) => `<div class="check-row"><label><input type="checkbox" data-check="${esc(e.id)}" /> ${esc(e.name)} ${cash(e.amount)}</label></div>`).join("")}</div>` : ""}
+    ${due.length ? `<div data-checklist><p>Due today. Tick any that already show in that balance.</p>${due.length > 1 ? `<div class="check-row"><label><input type="checkbox" data-check-all /> <span class="soft">All of them</span></label></div>` : ""}${due.map((e) => `<div class="check-row"><label><input type="checkbox" data-check="${esc(e.id)}" /> ${esc(e.name || "Unnamed")} ${e.kind === "income" ? "+" : ""}${cash(e.amount)}</label></div>`).join("")}</div>` : ""}
     ${foot("Update balance")}`, (f) => {
     setBalance(amountOf(f.get("balance")), $$("#sheet [data-check]:checked").map((b) => b.dataset.check));
   });
@@ -979,6 +990,47 @@ function editBudget(id) {
   }));
 }
 
+// ---------- one-tap buttons ----------
+async function tapToAdd(u, el) {
+  el.disabled = true; // a double tap shouldn't add it twice
+  const item = { amount: u.amount, name: u.name, currency: u.currency, method: u.method, category: "", installments: 1, spentAt: chosenTime() };
+  if (await addSpend(item, addedMessage(item) || `Added ${u.name}, ${cash(u.amount, u.currency)}`)) $("#quick [name=when]").value = calc.ymd(today());
+  el.disabled = false;
+}
+function editButtons() {
+  const mine = budget.quickButtons;
+  const often = repeats(counted, calc.ymd(calc.addDays(today(), -90))).filter((u) => !mine.some((m) => m.name.toLowerCase() === u.name.toLowerCase() && m.amount === u.amount));
+  openSheet(`<h2>One-tap buttons</h2><p class="soft">Tap one on Today to add that spending straight away. Drag to change the order.</p>
+    <div data-edit-list="buttons">${mine.map((b) => `<div class="edit-row" data-id="${esc(b.id)}">${HANDLE}<button type="button" class="row" data-act="quick-one" data-id="${esc(b.id)}"><span class="text"><span>${esc(b.name)}</span><span class="soft">${METHOD_LABEL[b.method]}</span></span><span class="amount num">${b.amount ? cash(b.amount, b.currency) : "You type it"}</span></button></div>`).join("") || `<p class="empty">You haven't made any yet.</p>`}</div>
+    ${mine.length < 12 ? `<button type="button" class="secondary" data-act="quick-one">Add a button</button>` : `<p class="soft">That's the most you can have, 12.</p>`}
+    ${often.length ? `<div><h3>You add these often</h3>${often.map((u) => `<div class="row"><span class="text"><span>${esc(u.name)}</span></span><span class="amount num">${cash(u.amount, u.currency)}</span>${mine.length < 12 ? `<button type="button" class="link" data-act="quick-keep" data-id="${esc(u.id)}">Keep</button>` : ""}</div>`).join("")}</div>` : ""}
+    <label class="check"><input type="checkbox" data-repeats${budget.hideRepeats ? "" : " checked"} /> Also show things I add often</label>
+    <div class="sheet-foot"><button class="primary">Done</button></div>`, () => {});
+}
+function editButton(id) {
+  const existing = budget.quickButtons.find((b) => b.id === id);
+  const b = existing || { id: newId(), name: "", amount: 0, currency: budget.displayCurrency, method: "account" };
+  openSheet(`<h2>${existing ? "Edit" : "Add"} button</h2>
+    ${field("Name", `<input name="name" maxlength="80" value="${esc(b.name)}" placeholder="Bus, lunch, coffee…" ${existing ? "" : "autofocus"} />`)}
+    <div class="pair">${field("Amount", moneyInput("amount", b.amount))}${field("Currency", currencySelect("currency", b.currency))}</div>
+    <p class="soft">Leave the amount empty if it changes. The button will fill in the name and you type the price.</p>
+    ${field("Paid with", `<select name="method">${options([["account", METHOD_LABEL.account], ["credit", METHOD_LABEL.credit]], b.method)}</select>`)}
+    ${foot(existing ? "Save" : "Add button", existing ? "Delete" : "")}`, (f) => {
+    const name = f.get("name").trim();
+    if (!name) return "Give the button a name.";
+    const next = { ...b, name, amount: amountOf(f.get("amount")), currency: f.get("currency"), method: f.get("method") };
+    budget.quickButtons = existing ? budget.quickButtons.map((x) => (x.id === b.id ? next : x)) : [...budget.quickButtons, next];
+    save();
+    setTimeout(editButtons); // back to the list once this form has closed
+  });
+  onDelete(() => {
+    const before = budget.quickButtons;
+    budget.quickButtons = before.filter((x) => x.id !== b.id);
+    save();
+    toast(`${b.name} button deleted`, () => { budget.quickButtons = before; save(); });
+  });
+}
+
 // ---------- groups and categories ----------
 function editGroups() {
   openSheet(`<h2>Bill groups</h2><p class="soft">Drag to change the order. Deleting a group keeps its bills.</p>
@@ -1047,6 +1099,11 @@ makeSortable($("#sheet"), {
   listSelector: "[data-edit-list]",
   keyOf: (row) => row.dataset.id,
   onDrop: ({ list }) => {
+    if (list.dataset.editList === "buttons") {
+      const order = $$(".edit-row", list).map((row) => row.dataset.id);
+      budget.quickButtons.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+      return save();
+    }
     const type = $("#sheet [data-act=edit-cat]")?.dataset.type;
     if (!type) return; // groups are saved with their button
     budget[orderKey(type)] = $$(".edit-row", list).map((r) => r.dataset.id);
@@ -1058,14 +1115,31 @@ makeSortable($("#sheet"), {
 const actions = {
   "retry-save": () => sendSave(),
   balance: editBalance,
+  "pay-ok": () => {
+    const { newPay } = calc.calculate(budget, counted, rates, today());
+    if (newPay) setBalance(calc.round2(Math.max(0, newPay.balance)), newPay.paidIds);
+  },
+  "pay-later": () => { remember("paydayPayLater", budgetId); render(); },
   "balance-ok": () => setBalance(budget.currentBalance),
   "edit-spend": (id) => editSpend(id),
-  repeat: async (id, el) => {
+  "quick-button": (id, el) => {
+    const b = budget.quickButtons.find((x) => x.id === id);
+    if (b.amount) return tapToAdd(b, el);
+    // No set price: fill in the name and let the person type the amount.
+    const form = $("#quick");
+    form.name.value = b.name;
+    method = b.method;
+    $$("[data-method]").forEach((m) => m.setAttribute("aria-pressed", String(m.dataset.method === method)));
+    form.amount.focus();
+  },
+  repeat: (id, el) => tapToAdd(spending.find((s) => s.id === id), el),
+  "quick-edit": () => editButtons(),
+  "quick-one": (id) => editButton(id),
+  "quick-keep": (id) => {
     const u = spending.find((s) => s.id === id);
-    el.disabled = true; // a double tap shouldn't add it twice
-    const item = { amount: u.amount, name: u.name, currency: u.currency, method: u.method, category: "", installments: 1, spentAt: chosenTime() };
-    if (await addSpend(item, addedMessage(item) || `Added ${u.name}, ${cash(u.amount, u.currency)}`)) $("#quick [name=when]").value = calc.ymd(today());
-    el.disabled = false;
+    budget.quickButtons = [...budget.quickButtons, { id: newId(), name: u.name, amount: u.amount, currency: u.currency, method: u.method === "credit" ? "credit" : "account" }];
+    save();
+    editButtons();
   },
   month: (id, el) => {
     const at = calc.parseYMD(`${month}-01`);
@@ -1215,6 +1289,7 @@ document.addEventListener("change", (e) => {
   const t = e.target;
   if (t.matches("[data-check], [data-check-all]")) return applyChecks(t);
   if (t.matches("[data-show-both]")) return $$("#sheet [name=current], #sheet [name=next]").forEach((i) => { i.type = t.checked ? "text" : "password"; });
+  if (t.matches("[data-repeats]")) { budget.hideRepeats = !t.checked; return save(); }
   if (t.dataset.sort) {
     const item = spending.find((s) => s.id === t.dataset.sort);
     updateSpend({ ...item, category: t.value }).then(() => toast(`${item.name || "Spending"} is now in ${category(budget, "expense", t.value).name}`, () => updateSpend({ ...item, category: "" }))).catch((error) => { t.value = ""; showError(error.message); });
@@ -1281,6 +1356,8 @@ document.addEventListener("submit", async (e) => {
     const date = f.get("date");
     if (!date || calc.parseYMD(date) <= today()) { form.date.focus(); return toast("Pick a payday after today."); }
     applyPayday(date, f.get("repeat"));
+    const pay = amountOf(f.get("pay"));
+    if (pay) budget.incomes = [...budget.incomes, { id: newId(), name: "Pay", amount: pay, payDate: date, recurring: f.get("repeat"), currency: budget.displayCurrency, category: "paycheck" }];
     setBalance(amountOf(f.get("balance")));
   } else if (form.dataset.form === "new-period") {
     if (!f.get("balance")) return form.balance.focus();

@@ -184,7 +184,9 @@ async function handleGetBudget(env, user, budgetId) {
     cardPaymentDay: budget.card_payment_day ?? 0,
     cardClosingDay: budget.card_closing_day ?? 31,
     cardClosingSameMonth: Boolean(budget.card_closing_same_month),
-    checkCardDigits: budget.check_card_digits ?? ""
+    checkCardDigits: budget.check_card_digits ?? "",
+    quickButtons: JSON.parse(budget.quick_buttons || "[]"),
+    hideRepeats: Boolean(budget.hide_repeats)
   });
 }
 __name(handleGetBudget, "handleGetBudget");
@@ -271,7 +273,9 @@ async function handlePutBudget(request, env, user, budgetId) {
         card_payment_day = COALESCE(?, card_payment_day),
         card_closing_day = COALESCE(?, card_closing_day),
         card_closing_same_month = COALESCE(?, card_closing_same_month),
-        check_card_digits = COALESCE(?, check_card_digits)
+        check_card_digits = COALESCE(?, check_card_digits),
+        quick_buttons = COALESCE(?, quick_buttons),
+        hide_repeats = COALESCE(?, hide_repeats)
        WHERE user_id = ?`
     ).bind(
       extra.balanceSetAt,
@@ -280,6 +284,8 @@ async function handlePutBudget(request, env, user, budgetId) {
       extra.cardClosingDay,
       extra.cardClosingSameMonth,
       extra.checkCardDigits,
+      extra.quickButtons,
+      extra.hideRepeats,
       user.id
     ),
     env.DB.prepare("DELETE FROM incomes WHERE user_id = ?").bind(user.id),
@@ -498,7 +504,15 @@ function parseBudget(payload) {
       cardPaymentDay: dayOrNull(raw.cardPaymentDay, 0),
       cardClosingDay: dayOrNull(raw.cardClosingDay, 1),
       cardClosingSameMonth: typeof raw.cardClosingSameMonth === "boolean" ? Number(raw.cardClosingSameMonth) : null,
-      checkCardDigits: typeof raw.checkCardDigits === "string" ? raw.checkCardDigits.replace(/\D/g, "").slice(0, 4) : null
+      checkCardDigits: typeof raw.checkCardDigits === "string" ? raw.checkCardDigits.replace(/\D/g, "").slice(0, 4) : null,
+      quickButtons: Array.isArray(raw.quickButtons) ? JSON.stringify(raw.quickButtons.slice(0, 12).map((b) => ({
+        id: toText(b?.id, 64) || randomId(),
+        name: toText(b?.name, 80),
+        amount: Math.max(0, toMoney(b?.amount)),
+        currency: asCurrency(b?.currency, displayCurrency),
+        method: b?.method === "credit" ? "credit" : "account"
+      })).filter((b) => b.name)) : null,
+      hideRepeats: typeof raw.hideRepeats === "boolean" ? Number(raw.hideRepeats) : null
     }
   };
 }
@@ -913,7 +927,7 @@ CREATE INDEX IF NOT EXISTS idx_preview_incomes_user ON preview_incomes(user_id);
 CREATE INDEX IF NOT EXISTS idx_preview_expenses_user ON preview_expenses(user_id);
 `;
 // Raise this number whenever the tables or columns below change. It makes the setup run once more.
-var SCHEMA_VERSION = "7";
+var SCHEMA_VERSION = "8";
 var databaseReady = false;
 // Every column added since the first version: table, column, type.
 var ADDED_COLUMNS = [
@@ -943,6 +957,8 @@ var ADDED_COLUMNS = [
   ["spending", "budget_id", "TEXT NOT NULL DEFAULT 'main'"],
   ["alert_keys", "budget_id", "TEXT NOT NULL DEFAULT 'main'"],
   ["budgets", "name", "TEXT NOT NULL DEFAULT ''"],
+  ["budgets", "quick_buttons", "TEXT NOT NULL DEFAULT '[]'"],
+  ["budgets", "hide_repeats", "INTEGER NOT NULL DEFAULT 0"],
   ...AUTH_COLUMNS
 ];
 async function applySchema(db) {
