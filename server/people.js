@@ -42,7 +42,7 @@ export async function handlePeople(request, env, user) {
     return reply({ ok: true });
   }
   if (request.method === "DELETE" && !action) {
-    const mine = ["spending", "unread_alerts", "alert_keys", "extra_budgets", "incomes", "expenses", "preview_incomes", "preview_expenses", "budgets", "sessions", "reset_links"];
+    const mine = ["spending", "unread_alerts", "alert_keys", "budget_keys", "extra_budgets", "incomes", "expenses", "preview_incomes", "preview_expenses", "budgets", "sessions", "reset_links"];
     await env.DB.batch([
       ...mine.map((table) => env.DB.prepare(`DELETE FROM ${table} WHERE user_id = ?`).bind(person.id)),
       env.DB.prepare("DELETE FROM invites WHERE used_by = ?").bind(person.email), // don't keep their email around

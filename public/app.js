@@ -15,8 +15,9 @@ let budgetId = remembered("paydayBudget") || "main"; // the one on screen
 let budget = cleanBudget({});
 let spending = [];
 let unread = [];
-let alertKey = null;
-let freshKey = ""; // shown once, right after it's made
+let alertKeys = []; // one for each budget with a phone connected
+let fresh = null; // a new key and its budget. Shown once, right after it's made
+const keyFor = (id) => alertKeys.find((k) => k.budgetId === id);
 let rates = null;
 let ratesFailed = false;
 let screen = "today";
@@ -175,7 +176,7 @@ async function load() {
   budget = cleanBudget({ ...b, balanceSetAt: s.balanceSetAt || b.balanceSetAt });
   spending = s.spending;
   unread = s.unread;
-  alertKey = s.alertKey;
+  alertKeys = s.alertKeys;
   render();
 }
 // Opens another budget. Anything unsaved in this one is sent first.
@@ -444,7 +445,7 @@ const METHOD_LABEL = { account: "Check card, transfer or cash", credit: "Credit 
 function spendingHtml(r) {
   const from = calc.ymd(r.lastPayday && calc.daysBetween(r.lastPayday, today()) < 45 ? r.lastPayday : calc.addDays(today(), -30));
   const list = counted.filter((s) => s.spentAt.slice(0, 10) >= from).slice(0, 8);
-  if (!list.length) return `<p class="empty">Nothing yet this pay period. Add what you spend above${alertKey ? "" : `, or <button class="link" data-act="go-alerts">have your card alerts added for you</button>`}.</p>`;
+  if (!list.length) return `<p class="empty">Nothing yet this pay period. Add what you spend above${keyFor(budgetId) ? "" : `, or <button class="link" data-act="go-alerts">have your card alerts added for you</button>`}.</p>`;
   const convert = calc.makeConvert(rates, budget.displayCurrency);
   let html = "";
   let current = "";
@@ -586,6 +587,10 @@ function renderSettings() {
   const days = (selected, first) => options([...first, ...Array.from({ length: 30 }, (_, i) => [i + 1, `Day ${i + 1}`]), [31, "Last day"]], selected);
   const theme = remembered("paydayTheme") || "system";
   const address = `${location.origin}/api/alerts`;
+  const alertKey = keyFor(budgetId);
+  const freshKey = fresh?.budgetId === budgetId ? fresh.key : "";
+  const here = budgets.find((b) => b.id === budgetId)?.name || "this budget";
+  const others = budgets.filter((b) => b.id !== budgetId && keyFor(b.id)).map((b) => b.name);
   $("#screen-settings").innerHTML = `
     <div class="head"><h1>Settings</h1></div>
     <form class="settings-block" data-form="currency"><h2>Currency</h2>
@@ -608,10 +613,11 @@ function renderSettings() {
     </form>
     <section class="settings-block" id="alerts"><h2>Card alerts</h2>
       <p>Your phone can send each card payment alert here, so spending is added without typing. Deposits and transfers count too. Security codes, declined payments, card bill payments and moves to your own savings are skipped. Alerts must be in Korean. Banks word them differently, so check one of yours below first.</p>
-      ${freshKey ? `<p><strong>Your phone key.</strong> Copy it now. It won't be shown again.</p><p class="key" id="key">Bearer ${esc(freshKey)}</p><div class="actions"><button class="primary" data-act="copy-key">Copy key</button></div>`
+      ${budgets.length > 1 ? `<p><strong>Each budget has its own key.</strong> This one adds to ${esc(here)}. To send a bank's alerts to a different budget, open that budget and connect it there.${others.length ? ` Also connected: ${esc(others.join(", "))}.` : ""}</p>` : ""}
+      ${freshKey ? `<p><strong>Your phone key${budgets.length > 1 ? ` for ${esc(here)}` : ""}.</strong> Copy it now. It won't be shown again.</p><p class="key" id="key">Bearer ${esc(freshKey)}</p><div class="actions"><button class="primary" data-act="copy-key">Copy key</button></div>`
         : alertKey ? `<p class="soft">${alertKey.lastUsedAt ? `Last alert received ${new Date(alertKey.lastUsedAt).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}.` : "Key made. No alerts received yet."}</p>` : ""}
       <div class="actions">${freshKey ? "" : `<button class="${alertKey ? "secondary" : "primary"}" data-act="make-key">${alertKey ? "Make a new key" : "Connect a phone"}</button>`}${alertKey ? `<button class="link danger" data-act="drop-key">Disconnect phones</button>` : ""}</div>
-      ${alertKey && budgets.length > 1 ? field("Add alerts to", `<select id="alert-budget">${options(budgets.map((b) => [b.id, b.name]), alertKey.budgetId)}</select>`, "You can move a purchase to another budget by tapping it.") : ""}
+      ${alertKey && budgets.length > 1 ? `<p class="soft">You can move a purchase to another budget by tapping it.</p>` : ""}
       <details><summary>Set up Android</summary><ol class="steps">
         <li>In your bank or card app, turn on app notifications for card payments, deposits and transfers.</li>
         <li>Install MacroDroid and add a macro.</li>
@@ -965,11 +971,11 @@ function editBudget(id) {
     return api(`/api/budgets/${id}`, "PUT", { name }).then(() => { one.name = name; closeSheet(); render(); });
   });
   // There's no undo for this, so it asks first.
-  onDelete(() => openSheet(`<h2>Delete ${esc(one.name)}?</h2><p>This deletes its balance, bills and spending. It can't be undone.</p>${foot(`Delete ${esc(one.name)}`)}`, async () => {
+  onDelete(() => openSheet(`<h2>Delete ${esc(one.name)}?</h2><p>This deletes its balance, bills and spending. It can't be undone.${keyFor(id) ? " The phone alerts connected to it will stop too." : ""}</p>${foot(`Delete ${esc(one.name)}`)}`, async () => {
     if (id === budgetId && !(await openBudget("main"))) return;
     await api(`/api/budgets/${id}`, "DELETE");
     budgets = budgets.filter((b) => b.id !== id);
-    if (alertKey?.budgetId === id) alertKey.budgetId = "main";
+    alertKeys = alertKeys.filter((k) => k.budgetId !== id);
     closeSheet();
     render();
     toast(`${one.name} deleted`);
@@ -1169,15 +1175,22 @@ const actions = {
     });
   },
   "make-key": async () => {
-    if (alertKey && !confirmSheet("make-key", "Make a new key?", "Phones using the old key will stop sending alerts until you update them.", "Make new key")) return;
-    try { freshKey = (await api(at("/api/alert-key"), "POST")).key; alertKey = { createdAt: new Date().toISOString(), lastUsedAt: null, budgetId }; render(); } catch (error) { toast(error.message); }
+    const id = budgetId; // you could switch budgets while this is on its way
+    if (keyFor(id) && !confirmSheet("make-key", "Make a new key?", "Phones using this budget's old key will stop sending alerts until you update them. Other budgets aren't affected.", "Make new key")) return;
+    try {
+      const { key } = await api(at("/api/alert-key", id), "POST");
+      fresh = { budgetId: id, key };
+      alertKeys = [...alertKeys.filter((k) => k.budgetId !== id), { budgetId: id, createdAt: new Date().toISOString(), lastUsedAt: null }];
+      render();
+    } catch (error) { toast(error.message); }
   },
   "copy-key": async () => {
-    try { await navigator.clipboard.writeText(`Bearer ${freshKey}`); toast("Key copied"); } catch { getSelection().selectAllChildren($("#key")); toast("Selected. Copy it from here."); }
+    try { await navigator.clipboard.writeText(`Bearer ${fresh.key}`); toast("Key copied"); } catch { getSelection().selectAllChildren($("#key")); toast("Selected. Copy it from here."); }
   },
   "drop-key": async () => {
-    if (!confirmSheet("drop-key", "Disconnect phones?", "New alerts won't be added. Spending already here stays.", "Disconnect")) return;
-    try { await api("/api/alert-key", "DELETE"); alertKey = null; freshKey = ""; render(); } catch (error) { toast(error.message); }
+    if (!confirmSheet("drop-key", "Disconnect phones?", "New alerts won't be added to this budget. Spending already here stays.", "Disconnect")) return;
+    const id = budgetId;
+    try { await api(at("/api/alert-key", id), "DELETE"); alertKeys = alertKeys.filter((k) => k.budgetId !== id); if (fresh?.budgetId === id) fresh = null; render(); } catch (error) { toast(error.message); }
   },
   export: () => {
     const file = new Blob([JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), data: budget, spending }, null, 2)], { type: "application/json" });
@@ -1268,12 +1281,6 @@ document.addEventListener("change", (e) => {
     return setTimeout(save); // let Tab move to the next box before redrawing
   }
   if (t.matches("[data-leftover]")) { budget.previewLeftover = t.checked; return save(); }
-  if (t.id === "alert-budget") {
-    const before = alertKey.budgetId;
-    alertKey.budgetId = t.value;
-    api(at("/api/alert-key", t.value), "PUT").then(() => toast(`Alerts now go to ${budgets.find((b) => b.id === t.value).name}`)).catch((error) => { alertKey.budgetId = before; t.value = before; showError(error.message); });
-    return;
-  }
   if (t.id === "digits") { budget.checkCardDigits = t.value.replace(/\D/g, ""); return setTimeout(save); }
   const form = t.closest("#screen-settings [data-form]");
   if (form && settingsForms[form.dataset.form]) { settingsForms[form.dataset.form](new FormData(form)); setTimeout(save); }
