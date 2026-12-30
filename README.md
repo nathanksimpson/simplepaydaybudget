@@ -15,6 +15,7 @@ Shows how much you can safely spend today. Cloudflare Worker + D1 database.
 | `public/sortable.js` | Drag to reorder |
 | `server/index.js` | Sends each request to the right place, saves budgets |
 | `server/auth.js` | Logging in, lockouts, two-step, recovery codes, devices, invites |
+| `server/people.js` | Tools for the owner of the app: reset links, removing accounts |
 | `server/budgets.js` | Extra budgets on one account |
 | `server/spending.js` | Spending log, phone keys, `POST /api/alerts` |
 | `test/` | `npm test` checks the maths and the alert reader |

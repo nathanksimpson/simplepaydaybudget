@@ -195,6 +195,8 @@ details[open] > summary { margin-bottom: 8px; }
 .setting { display: flex; align-items: center; gap: 16px; }
 .setting .text { flex: 1; min-width: 0; }
 .setting .text > * { display: block; }
+.stack { display: grid; gap: 12px; justify-items: stretch; }
+.stack .link { text-align: center; }
 .big { font-size: 19px; letter-spacing: .03em; text-align: center; padding: 16px 10px; }
 .qr { background: #fff; border: 1px solid var(--line); border-radius: 12px; width: 220px; margin: 0 auto; overflow: hidden; }
 .qr svg { display: block; width: 100%; height: auto; }

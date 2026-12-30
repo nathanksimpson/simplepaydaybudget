@@ -16,6 +16,12 @@ CREATE TABLE IF NOT EXISTS invites (
   expires_at TEXT NOT NULL,
   used_by TEXT,
   FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS reset_links (
+  code_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 )
 `;
 export const AUTH_COLUMNS = [
@@ -24,6 +30,7 @@ export const AUTH_COLUMNS = [
   ["users", "totp_pending", "TEXT"],
   ["users", "totp_last_step", "INTEGER NOT NULL DEFAULT 0"],
   ["users", "recovery_hash", "TEXT"],
+  ["users", "notice", "TEXT"],
   ["sessions", "device", "TEXT NOT NULL DEFAULT ''"],
   ["sessions", "last_seen_at", "TEXT"],
 ];
@@ -181,7 +188,7 @@ export async function getSessionUser(request, env) {
   if (!token.includes(".")) return null;
   const row = await env.DB.prepare(
     `SELECT s.id AS session_id, s.expires_at, s.last_seen_at, s.device, u.id, u.email, u.is_admin,
-            u.totp_secret IS NOT NULL AS two_step, u.recovery_hash IS NOT NULL AS has_recovery
+            u.totp_secret IS NOT NULL AS two_step, u.recovery_hash IS NOT NULL AS has_recovery, u.notice
      FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?`,
   ).bind(await tokenHash(env, url, token)).first();
   if (!row || row.expires_at <= nowIso() || row.email === RETIRED_EMAIL) return null;
@@ -190,7 +197,7 @@ export async function getSessionUser(request, env) {
   }
   return {
     id: row.id, email: row.email, sessionId: row.session_id, admin: Boolean(row.is_admin),
-    twoStep: Boolean(row.two_step), hasRecovery: Boolean(row.has_recovery),
+    twoStep: Boolean(row.two_step), hasRecovery: Boolean(row.has_recovery), notice: row.notice ? JSON.parse(row.notice) : null,
     // Moves someone from the old cookie name to the protected one without logging them out.
     renew: old && url.protocol === "https:" ? [cookieFor(url, token), ...dropOldCookie(url)] : [],
   };
@@ -242,7 +249,7 @@ async function unlock(env, url, userId, stored) {
 // ---------- codes people write down ----------
 // Leaves out 0, 1, 8, I, L, O and similar, so it can be read off paper.
 const EASY = "ABCDEFGHJKMNPQRSTUVWXYZ2345679";
-function easyCode(groups) {
+export function easyCode(groups) {
   const pick = () => { // skips values that would make some letters likelier than others
     for (;;) {
       const [n] = crypto.getRandomValues(new Uint8Array(1));
@@ -270,7 +277,7 @@ async function login(request, env, url, body) {
   const keys = [["pair", `${email}|${networkOf(request)}`], ["network", networkOf(request)], ["person", email]];
   const locked = await countTry(env, url, keys);
   if (locked) return locked;
-  const user = await env.DB.prepare("SELECT id, email, password_hash, totp_secret, totp_last_step, is_admin, recovery_hash FROM users WHERE email = ?").bind(email).first();
+  const user = await env.DB.prepare("SELECT id, email, password_hash, totp_secret, totp_last_step, is_admin, recovery_hash, notice FROM users WHERE email = ?").bind(email).first();
   // Does the same slow work when the email doesn't exist, so response time can't reveal who has an account.
   const right = await passwordMatches(password, user?.password_hash ?? DUMMY);
   if (!user || !right || email === RETIRED_EMAIL) return fail("Email or password is incorrect.", 401);
@@ -288,9 +295,9 @@ async function login(request, env, url, body) {
     if (!claimed?.meta.changes) return fail("That code didn't work. Wait for the next one and try again.", 401, { needsCode: true });
     await forgetTries(env, url, codeKey);
   }
-  return reply({ user: publicUser({ ...user, admin: user.is_admin, twoStep: user.totp_secret, hasRecovery: user.recovery_hash }) }, 200, await startSession(request, env, user.id));
+  return reply({ user: publicUser({ ...user, admin: user.is_admin, twoStep: user.totp_secret, hasRecovery: user.recovery_hash, notice: user.notice && JSON.parse(user.notice) }) }, 200, await startSession(request, env, user.id));
 }
-const publicUser = (u) => ({ id: u.id, email: u.email, admin: Boolean(u.admin), twoStep: Boolean(u.twoStep), hasRecovery: Boolean(u.hasRecovery) });
+const publicUser = (u) => ({ id: u.id, email: u.email, admin: Boolean(u.admin), twoStep: Boolean(u.twoStep), hasRecovery: Boolean(u.hasRecovery), notice: u.notice ?? null });
 
 async function register(request, env, url, body) {
   const email = cleanEmail(body.email);
@@ -344,6 +351,28 @@ async function recover(request, env, url, body) {
   return reply({ user: publicUser({ ...user, admin: user.is_admin, hasRecovery: true }), recoveryCode: fresh.code }, 200, await startSession(request, env, user.id));
 }
 
+// A link from the owner of the app. It only sets a new password: two-step login stays on, so a link that
+// falls into the wrong hands isn't enough by itself.
+export const resetHash = (env, url, code) => secretHash(env, url, "reset", tidyCode(code));
+async function useResetLink(request, env, url, body) {
+  const keys = [["network", networkOf(request)]];
+  const locked = await countTry(env, url, keys);
+  if (locked) return locked;
+  const codeHash = await resetHash(env, url, body.code);
+  const good = await env.DB.prepare("SELECT 1 AS yes FROM reset_links WHERE code_hash = ? AND expires_at > ?").bind(codeHash, nowIso()).first();
+  if (!good) return fail("This link has expired or been used. Ask for a new one.", 403);
+  await forgetTries(env, url, keys);
+  const problem = await passwordProblem(String(body.next ?? ""));
+  if (problem) return fail(problem); // the link still works for another try
+  const link = await env.DB.prepare("DELETE FROM reset_links WHERE code_hash = ? RETURNING user_id").bind(codeHash).first();
+  if (!link) return fail("This link has expired or been used. Ask for a new one.", 403);
+  await env.DB.batch([
+    env.DB.prepare("UPDATE users SET password_hash = ?, notice = ? WHERE id = ?").bind(await hashPassword(String(body.next)), JSON.stringify({ kind: "password", at: nowIso() }), link.user_id),
+    env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(link.user_id),
+  ]);
+  return reply({ ok: true });
+}
+
 async function logout(request, env, url) {
   const { token } = readToken(request, url);
   if (token) await env.DB.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(await tokenHash(env, url, token)).run();
@@ -356,13 +385,13 @@ export async function handlePublicAuth(request, env) {
   if (request.method !== "POST") return null;
   const url = new URL(request.url);
   if (url.pathname === "/api/logout") return logout(request, env, url);
-  const action = { "/api/login": login, "/api/register": register, "/api/recover": recover }[url.pathname];
+  const action = { "/api/login": login, "/api/register": register, "/api/recover": recover, "/api/reset": useResetLink }[url.pathname];
   return action ? action(request, env, url, await readBody(request)) : null;
 }
 
 // ---------- requests from someone logged in ----------
 // Anything that changes how you log in asks for the password again, in case someone picks up an unlocked phone.
-async function confirmPassword(env, url, user, password) {
+export async function confirmPassword(env, url, user, password) {
   const keys = [["member", user.id]];
   const locked = await countTry(env, url, keys);
   if (locked) return locked;
@@ -379,6 +408,10 @@ export async function handleAccount(request, env, user) {
 
   if (is("GET", "/api/me")) return reply({ user: publicUser(user) }, 200, user.renew);
 
+  if (is("DELETE", "/api/notice")) {
+    await env.DB.prepare("UPDATE users SET notice = NULL WHERE id = ?").bind(user.id).run();
+    return reply({ ok: true });
+  }
   if (is("GET", "/api/security")) {
     const [sessions, invites] = await env.DB.batch([
       env.DB.prepare("SELECT id, device, created_at, last_seen_at FROM sessions WHERE user_id = ? AND expires_at > ? ORDER BY COALESCE(last_seen_at, created_at) DESC LIMIT 50").bind(user.id, nowIso()),

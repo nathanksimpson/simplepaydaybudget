@@ -23,6 +23,7 @@ let screen = "today";
 let email = "";
 let me = {}; // what this account has switched on: twoStep, hasRecovery, admin
 let security = null; // devices and invites, loaded when Settings opens
+let people = null; // everyone with an account, only for the owner of the app
 let demo = null;
 let authMode = "login";
 let method = remembered("paydayMethod") || "account";
@@ -302,6 +303,7 @@ function renderToday() {
 
   const undated = budget.expenses.filter((b) => !b.dueDate);
   const notes = [
+    me.notice ? `<div class="ask"><p><strong>${me.notice.kind === "password" ? "Your password was reset" : "Two-step login was turned off"}</strong> by the owner of this app on ${dateLabel(new Date(me.notice.at))}. If you didn't ask for that, change your password and tell them.</p><div class="actions"><button class="secondary" data-act="notice-ok">OK, I know</button></div></div>` : "",
     !demo && !me.hasRecovery && remembered("paydayRecoveryLater") !== email ? `<div class="ask"><p><strong>Save a recovery code.</strong> It's the only way back in if you forget your password.</p><div class="actions"><button class="primary" data-act="recovery">Get my code</button><button class="secondary" data-act="recovery-later">Later</button></div></div>` : "",
     undated.length ? `<div class="ask"><p><strong>${undated.length === 1 ? `${esc(undated[0].name || "One bill")} has no date` : `${undated.length} bills have no date`}</strong>, so ${undated.length === 1 ? "it isn't" : "they aren't"} counted and today's number may be too high.</p><div class="actions"><button class="secondary" data-act="${undated.length === 1 ? "edit-bill" : "go-bills"}" data-id="${esc(undated[0].id)}">Add ${undated.length === 1 ? "a date" : "dates"}</button></div></div>` : "",
     ...askBills.slice(0, 3).map(({ item, bill }) => {
@@ -641,6 +643,7 @@ async function loadSecurity() {
   try {
     security = await api("/api/security");
     me = security.user;
+    if (me.admin) people = (await api("/api/people")).people;
     if (screen === "settings") render();
   } catch (error) {
     showError(error.message);
@@ -662,9 +665,11 @@ function securityHtml() {
     <h3>Where you're logged in</h3>
     <div>${devices.map((d) => `<div class="row"><span class="text"><span>${esc(d.name)}</span><span class="soft">${d.current ? "This device" : ago(d.seenAt)}</span></span>${d.current ? "" : `<button class="link danger" data-act="device-out" data-id="${esc(d.id)}">Log out</button>`}</div>`).join("") || `<p class="soft">Loading…</p>`}</div>
     ${devices.length > 2 ? `<div class="actions"><button class="secondary" data-act="devices-out">Log out everywhere else</button></div>` : ""}
-    ${security?.invites ? `<h3>Invites</h3><p class="soft">New people need a code from you to sign up. Each works once, for 14 days.</p>
+    </section>${security?.invites ? `<section class="settings-block" id="people"><h2>People</h2><p class="soft">Only you can see this. It never shows anyone's budgets or spending.</p>
+      <div>${(people || []).map((p) => `<div class="row"><span class="text"><span>${esc(p.email)}</span><span class="soft">${p.admin ? "You" : p.seenAt ? `Last used: ${ago(p.seenAt).toLowerCase()}` : "Not used lately"}${p.twoStep ? ", two-step login on" : ""}</span></span>${p.admin ? "" : `<button class="link" data-act="person" data-id="${esc(p.id)}" aria-label="Manage ${esc(p.email)}">Manage</button>`}</div>`).join("")}</div>
+      <h3>Invites</h3><p class="soft">New people need a code from you to sign up. Each works once, for 14 days.</p>
       <div>${security.invites.map((i) => `<div class="row"><span class="text"><span>${i.usedBy ? `Used by ${esc(i.usedBy)}` : "Not used yet"}</span><span class="soft">Made ${dateLabel(new Date(i.createdAt))}${i.usedBy ? "" : `, ends ${dateLabel(new Date(i.expiresAt))}`}</span></span>${i.usedBy ? "" : `<button class="link danger" data-act="invite-drop" data-id="${esc(i.id)}">Cancel</button>`}</div>`).join("")}</div>
-      <div class="actions"><button class="secondary" data-act="invite">Make an invite</button></div>` : ""}</section>`;
+      <div class="actions"><button class="secondary" data-act="invite">Make an invite</button></div></section>` : ""}`;
 }
 const passwordField = (name = "password", label = "Your password", kind = "current-password") => field(label, `<input name="${name}" type="password" autocomplete="${kind}" />`);
 async function copy(text, node) {
@@ -722,6 +727,40 @@ const securityActions = {
       loadSecurity();
     } catch (error) { toast(error.message); }
   },
+  "notice-ok": () => api("/api/notice", "DELETE").then(() => { me.notice = null; render(); }).catch((error) => showError(error.message)),
+  person: (id) => {
+    const p = people.find((x) => x.id === id);
+    openSheet(`<h2>${esc(p.email)}</h2><p class="soft">Joined ${new Date(p.joinedAt).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}</p>
+      <div class="stack"><button type="button" class="secondary" data-act="person-reset" data-id="${esc(id)}">Make a password reset link</button>
+      ${p.twoStep ? `<button type="button" class="secondary" data-act="person-two-step" data-id="${esc(id)}">Turn off two-step login</button>` : ""}
+      <button type="button" class="link danger" data-act="person-remove" data-id="${esc(id)}">Remove this account</button></div>
+      <div class="sheet-foot"><button type="button" class="secondary" data-sheet="close">Close</button></div>`, () => {});
+  },
+  "person-reset": (id) => {
+    const p = people.find((x) => x.id === id);
+    openSheet(`<h2>Reset link for ${esc(p.email)}</h2><p>It lets them choose a new password. You won't see it. Check it's really them asking before you send it.</p>${passwordField()}${foot("Make link")}`, async (f) => {
+      const { code } = await api(`/api/people/${id}/reset-link`, "POST", { password: f.get("password") });
+      openSheet(`<h2>Send this to ${esc(p.email)}</h2><p>It works once, for the next hour.</p><p class="key" id="secret-text">${esc(`${location.origin}/#reset=${code}`)}</p><p class="soft">${p.twoStep ? "They'll still need their two-step code to log in." : "They'll be logged out everywhere when they use it."}</p><div class="sheet-foot"><button type="button" class="secondary" data-act="copy-secret">Copy link</button><button class="primary">Done</button></div>`, () => {});
+    });
+  },
+  "person-two-step": (id) => {
+    const p = people.find((x) => x.id === id);
+    openSheet(`<h2>Turn off two-step login?</h2><p>Only do this if ${esc(p.email)} has lost their phone and their recovery code. They'll be told in the app.</p>${passwordField()}${foot("Turn off")}`, async (f) => {
+      await api(`/api/people/${id}/two-step-off`, "POST", { password: f.get("password") });
+      closeSheet();
+      toast("Two-step login is off for them");
+      loadSecurity();
+    });
+  },
+  "person-remove": (id) => {
+    const p = people.find((x) => x.id === id);
+    openSheet(`<h2>Remove ${esc(p.email)}?</h2><p>This deletes their account, budgets and spending for good. There's no undo.</p>${passwordField()}${foot("Remove account")}`, async (f) => {
+      await api(`/api/people/${id}`, "DELETE", { password: f.get("password") });
+      closeSheet();
+      toast("Account removed");
+      loadSecurity();
+    });
+  },
   "invite-drop": (id) => api(`/api/invites/${id}`, "DELETE").then(loadSecurity).catch((error) => showError(error.message)),
   forgot: () => {
     openSheet(`<h2>Set a new password</h2><p>You'll need the recovery code you saved from Settings.</p>
@@ -735,6 +774,16 @@ const securityActions = {
     });
   },
 };
+
+// Someone opened a reset link.
+function openReset(code) {
+  openSheet(`<h2>Choose a new password</h2>${passwordField("next", "New password", "new-password")}<label class="check"><input type="checkbox" data-show-both /> Show password</label><p class="soft">You'll be logged out on your other devices.</p>${foot("Set password")}`, async (f) => {
+    await api("/api/reset", "POST", { code, next: f.get("next") });
+    history.replaceState(null, "", location.pathname);
+    closeSheet();
+    toast("Password set. Log in with it now.");
+  });
+}
 
 // ---------- sheets (the pop-up forms) ----------
 function openSheet(html, onSubmit) {
@@ -1325,6 +1374,11 @@ async function enter(user) {
 (async function start() {
   const heights = [0, 24, 0, 0, 70, 0, 14, 0, 0, 40, 0, 0, 20, 0, 0, 0];
   $("#auth-strip").innerHTML = heights.map((h, i) => `<span class="stub${i === 0 ? " today" : i === 15 ? " payday" : ""}">${h ? `<i style="height:${h}%"></i>` : ""}<b></b></span>`).join("");
+  const reset = location.hash.match(/^#reset=([\w-]+)/)?.[1];
+  if (reset) { // stay on the login page, whoever is logged in here
+    $("#auth").hidden = false;
+    return openReset(reset);
+  }
   try {
     const { user } = await api("/api/me");
     await enter(user);

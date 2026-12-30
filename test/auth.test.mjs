@@ -173,3 +173,66 @@ test("every answer carries protection headers, and huge requests are refused", a
   assert.match(r.headers.get("content-security-policy"), /frame-ancestors 'none'/);
   assert.equal((await me.call("PUT", "/api/budget", {}, { "content-length": "9999999" })).status, 413);
 });
+
+async function withFriend(more) {
+  const s = await setup(more); const me = await owner(s);
+  const { code } = await me.post("/api/invites");
+  const friend = s.browser("5.5.5.5");
+  await friend.post("/api/register", { email: "friend@example.com", password: PASS, invite: code });
+  const id = (await me.call("GET", "/api/people")).people.find((p) => p.email === "friend@example.com").id;
+  return { s, me, friend, id };
+}
+test("people: only the owner, only with their password, never on themselves", async () => {
+  const { me, friend, id } = await withFriend();
+  const list = await me.call("GET", "/api/people");
+  assert.deepEqual(Object.keys(list.people[0]).sort(), ["admin", "email", "id", "joinedAt", "seenAt", "twoStep"], "nothing about money");
+  const myId = list.people.find((p) => p.admin).id;
+  for (const [m, p] of [["GET", "/api/people"], ["POST", `/api/people/${myId}/reset-link`], ["DELETE", `/api/people/${myId}`]]) {
+    assert.equal((await friend.call(m, p, m === "GET" ? undefined : { password: PASS })).status, 404, `${m} ${p}`);
+  }
+  assert.equal((await me.post(`/api/people/${id}/reset-link`, { password: "nope nope" })).status, 400);
+  assert.equal((await me.call("DELETE", `/api/people/${myId}`, { password: PASS })).status, 400);
+});
+test("reset link: works once, for an hour, and keeps two-step on", async () => {
+  const { s, me, friend, id } = await withFriend();
+  const { secret } = await friend.post("/api/two-step/start", { password: PASS });
+  await friend.post("/api/two-step/confirm", { code: await codeAt(secret, step() - 1) });
+  const link = async () => (await me.post(`/api/people/${id}/reset-link`, { password: PASS })).code;
+  const visitor = s.browser("7.7.7.7");
+  const use = (code, next = "chosen by friend") => visitor.post("/api/reset", { code, next });
+  const old = await link();
+  const code = await link();
+  assert.equal((await use(old)).status, 403, "an older link stops working");
+  assert.equal((await use(code, "short")).status, 400);
+  const both = await Promise.all([use(code), use(code)]);
+  assert.deepEqual(both.map((r) => r.status).sort(), [200, 403]);
+  assert.equal((await friend.call("GET", "/api/me")).status, 401);
+  const login = await visitor.post("/api/login", { email: "friend@example.com", password: "chosen by friend" });
+  assert.equal(login.needsCode, true);
+  const inside = await visitor.post("/api/login", { email: "friend@example.com", password: "chosen by friend", code: await codeAt(secret, step()) });
+  assert.equal(inside.user.notice.kind, "password");
+  await visitor.call("DELETE", "/api/notice");
+  assert.equal((await visitor.call("GET", "/api/me")).user.notice, null);
+  const late = await link();
+  assert.equal((await minutesLater(61, () => use(late))).status, 403);
+});
+test("removing someone deletes all of their data and nobody else's", async () => {
+  const { s, me, friend, id } = await withFriend();
+  for (const b of [me, friend]) {
+    await b.call("PUT", "/api/budget", { currentBalance: 5, expenses: [{ name: "x", amount: 1 }], incomes: [{ name: "x", amount: 1 }], previewExpenses: [{ name: "x", amount: 1 }], previewIncomes: [{ name: "x", amount: 1 }] });
+    await b.post("/api/budgets", { name: "Two" });
+    await b.post("/api/alert-key");
+    await b.post("/api/spending", { name: "x", amount: 1, currency: "KRW", spentAt: "2026-12-30T12:00:00", method: "account" });
+  }
+  assert.equal((await me.call("DELETE", `/api/people/${id}`, { password: PASS })).status, 200);
+  const tables = s.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((t) => t.name);
+  for (const t of tables) {
+    const columns = s.db.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name);
+    if (!columns.includes("user_id")) continue;
+    assert.equal(s.db.prepare(`SELECT COUNT(*) AS n FROM ${t} WHERE user_id = ?`).get(id).n, 0, t);
+  }
+  assert.ok(!JSON.stringify(s.db.prepare("SELECT * FROM invites").all()).includes("friend@"));
+  assert.equal((await friend.call("GET", "/api/me")).status, 401);
+  assert.equal((await me.call("GET", "/api/budget")).expenses.length, 1);
+  assert.equal((await me.call("GET", "/api/spending")).spending.length, 1);
+});

@@ -1,5 +1,6 @@
 import { AUTH_COLUMNS, AUTH_SCHEMA, fromAnotherSite, getSessionUser, handleAccount, handlePublicAuth, withProtection } from "./auth.js";
 import { BUDGETS_SCHEMA, MAIN, findBudget, handleBudgets, readExtra, writeExtra } from "./budgets.js";
+import { handlePeople } from "./people.js";
 import { SPENDING_SCHEMA, handleAlert, handleAlertKey, handleDismissUnread, handleSpending } from "./spending.js";
 var __defProp = Object.defineProperty;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
@@ -912,7 +913,7 @@ CREATE INDEX IF NOT EXISTS idx_preview_incomes_user ON preview_incomes(user_id);
 CREATE INDEX IF NOT EXISTS idx_preview_expenses_user ON preview_expenses(user_id);
 `;
 // Raise this number whenever the tables or columns below change. It makes the setup run once more.
-var SCHEMA_VERSION = "6";
+var SCHEMA_VERSION = "7";
 var databaseReady = false;
 // Every column added since the first version: table, column, type.
 var ADDED_COLUMNS = [
@@ -1009,7 +1010,7 @@ async function route(request, env) {
 
   const user = await getSessionUser(request, env);
   if (!user) return errorJson("Please log in.", 401);
-  const account = await handleAccount(request, env, user);
+  const account = (await handleAccount(request, env, user)) || (await handlePeople(request, env, user));
   if (account) return account;
   if (url.pathname === "/api/budgets" || url.pathname.startsWith("/api/budgets/")) {
     return handleBudgets(request, env, user);
