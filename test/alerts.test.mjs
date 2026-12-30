@@ -78,3 +78,4 @@ test("shops that share a bank's name keep it", () => {
     assert.equal(p(`하나카드(1234)승인 9,000원 01/02 08:55 ${shop}`).name, shop);
   }
 });
+test("a title that repeats the card's name", () => assert.equal(p("하나카드\n하나카드(1234)승인 4,600원 일시불 01/02 08:41 이마트24").name, "이마트24"));

@@ -18,8 +18,12 @@ const tidyShop = (shop) => shop
 // The card company's own name. It must be followed by 카드/체크/a card number, or sit alone in brackets,
 // so shops like 하나로마트, 롯데리아 and 현대백화점 keep their names.
 const BANK = "(?:KB\\s*국민|국민|KB|신한|삼성|현대|롯데|하나|우리|NH\\s*농협|농협|NH|BC|비씨|씨티|IBK\\s*기업|IBK|기업|카카오\\s*뱅크|카카오|토스\\s*뱅크|토스|케이\\s*뱅크|SC\\s*제일|수협|신협|새마을|우체국|부산|대구|iM|광주|전북|경남|제주)(?:은행)?";
-const CARD_NUMBER = "\\(?[\\d*]{3,4}\\)?";
-const CARD_COMPANY = new RegExp(`[\\[(]\\s*${BANK}\\s*(?:카드|체크)?\\s*[\\])]|(?:^|\\s)${BANK}\\s*(?:SK|비자|마스터)?\\s*(?:(?:체크|신용)\\s*(?:카드)?|카드)\\s*(?:${CARD_NUMBER}(?![\\d가-힣]))?|(?:^|\\s)${BANK}\\s*(?:\\([\\d*]{3,4}\\)|[\\d*]{4}(?![\\d가-힣]))`, "gi");
+const CARD_NUMBER = "\\s*(?:\\([\\d*]{3,4}\\)|[\\d*]{4}(?=\\s|승인|체크|$))";
+const CARD_COMPANY = new RegExp([
+  `[\\[(]\\s*${BANK}\\s*(?:카드|체크)?\\s*[\\])]`, // [우리카드]
+  `(?:^|\\s)${BANK}\\s*(?:SK|비자|마스터)?\\s*(?:(?:체크|신용)(?:\\s*카드)?|카드)(?:${CARD_NUMBER})?`, // 신한카드(1234)
+  `(?:^|\\s)${BANK}${CARD_NUMBER}`, // 삼성1234승인
+].join("|"), "gi");
 
 export function parseAlert(rawText, nowLocal, checkDigits = "") {
   const original = String(rawText ?? "").slice(0, 2000).trim();
@@ -90,7 +94,7 @@ export function parseAlert(rawText, nowLocal, checkDigits = "") {
     .replace(CARD_COMPANY, " ")
     .replace(/[가-힣*]*\*[가-힣*]*\s*(님|고객님)?(께서)?/g, " ")
     .replace(/[가-힣]{2,4}님(께서)?/g, " ")
-    .replace(/(해외|국내)?\s*(승인|결제|이용|사용)\s*(취소|완료|되었습니다|하셨습니다|내역|안내|금액)*|취소(완료|되었습니다)?|일시불|체크카드?|신용카드?|본인|가족|사용처|가맹점|금액|일시/g, " ")
+    .replace(/(해외|국내)?\s*(승인|결제|이용|사용)\s*(취소|완료|되었습니다|하셨습니다|내역|안내|금액)*|취소(완료|되었습니다)?|일시불|체크카드|체크(?=승인|결제|\s|$)|신용카드|신용(?=승인|결제|\s|$)|본인|가족|사용처|가맹점|금액|일시/g, " ")
     .replace(/\(?[\d*]{4}\)?(?=\s|$)/g, " ")
     .replace(/[|\[\](){}<>:：]+/g, " ")
     .replace(/^[\s.,\-/원]+|[\s.,\-/]+$/g, "")
