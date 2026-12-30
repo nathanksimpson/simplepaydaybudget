@@ -4,6 +4,7 @@ import { CURRENCIES, SWATCHES, categories, category, cleanBudget, customKey, new
 import { makeSortable } from "./sortable.js";
 import { parseAlert } from "./alerts.js";
 import { makeSorter, monthSummary, repeats } from "./sorting.js";
+import { matchBills } from "./matching.js";
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -169,6 +170,13 @@ function toast(message, undo) {
   toastTimer = setTimeout(() => { box.hidden = true; }, undo ? 7000 : 3500);
 }
 
+// Your purchases with the ones that pay a listed bill marked, so nothing is counted twice.
+let counted = [];
+let askBills = [];
+function match() {
+  ({ list: counted, ask: askBills } = matchBills(spending, budget.expenses, calc.paydays(budget, today()).next));
+}
+
 // ---------- drawing ----------
 // Redrawing replaces the boxes on screen, so remember which one was in use and go back to it.
 function focusKey() {
@@ -185,6 +193,7 @@ function render() {
   if (key && document.activeElement === document.body) $(key)?.focus({ preventScroll: true });
 }
 function draw() {
+  match();
   $$("[data-screen]").forEach((b) => (b.dataset.screen === screen ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current")));
   for (const name of ["today", "spending", "bills", "next", "settings"]) $(`#screen-${name}`).hidden = name !== screen;
   $("#demo-note").hidden = !demo;
@@ -216,7 +225,7 @@ function strip(result) {
 }
 
 function renderToday() {
-  const r = calc.calculate(budget, spending, rates, today());
+  const r = calc.calculate(budget, counted, rates, today());
   const started = Boolean(r.payday);
   $("#quick").hidden = $("#figures").hidden = !started || r.balanceIsOld;
   $("#screen-today .two").hidden = !started;
@@ -232,9 +241,17 @@ function renderToday() {
     <div><span class="label">Rest of this week</span><strong>${cash(Math.max(0, r.restOfWeek))}</strong></div>
     <div><span class="label">A day from tomorrow</span><strong>${cash(Math.max(0, r.fromTomorrow))}</strong></div>`;
 
-  $("#unread").innerHTML = unread.length
+  const undated = budget.expenses.filter((b) => !b.dueDate);
+  const notes = [
+    undated.length ? `<div class="ask"><p><strong>${undated.length === 1 ? `${esc(undated[0].name || "One bill")} has no date` : `${undated.length} bills have no date`}</strong>, so ${undated.length === 1 ? "it isn't" : "they aren't"} counted and today's number may be too high.</p><div class="actions"><button class="secondary" data-act="${undated.length === 1 ? "edit-bill" : "go-bills"}" data-id="${esc(undated[0].id)}">Add ${undated.length === 1 ? "a date" : "dates"}</button></div></div>` : "",
+    ...askBills.slice(0, 3).map(({ item, bill }) => {
+      const same = item.amount === bill.amount;
+      return `<div class="ask"><p>Was <strong>${esc(item.name || "this")}</strong>, ${cash(item.amount, item.currency)}, your <strong>${esc(bill.name || "Unnamed")}</strong> bill?${same ? "" : ` It's listed as ${cash(bill.amount, bill.currency)}.`}</p><div class="actions"><button class="primary" data-act="is-bill" data-id="${esc(item.id)}" data-bill="${esc(bill.id)}">${same ? "Yes" : `Yes, update it to ${cash(item.amount, item.currency)}`}</button><button class="secondary" data-act="not-bill" data-id="${esc(item.id)}">No</button></div></div>`;
+    }),
+  ].join("");
+  $("#unread").innerHTML = notes + (unread.length
     ? `<section class="section"><h2>Alerts Payday couldn't read</h2>${unread.map((u) => `<div class="row"><span class="text"><span>${esc(u.body)}</span></span><button class="secondary" data-act="unread-add" data-id="${esc(u.id)}">Add</button><button class="link" data-act="unread-drop" data-id="${esc(u.id)}">Dismiss</button></div>`).join("")}</section>`
-    : "";
+    : "");
   $("#spending").innerHTML = spendingHtml(r);
   $("#upcoming").innerHTML = upcomingHtml(r);
 }
@@ -246,7 +263,7 @@ function renderQuick() {
     when.dataset.today = calc.ymd(today());
     when.innerHTML = options(Array.from({ length: 7 }, (_, i) => { const d = calc.addDays(today(), -i); return [calc.ymd(d), dayLabel(d)]; }), calc.ymd(today()));
   }
-  const usual = repeats(spending, calc.ymd(calc.addDays(today(), -90)));
+  const usual = repeats(counted, calc.ymd(calc.addDays(today(), -90)));
   $("#repeats").innerHTML = usual.map((u) => `<button type="button" data-act="repeat" data-id="${esc(u.id)}">${esc(u.name)} <strong class="num">${cash(u.amount, u.currency)}</strong></button>`).join("");
 }
 // Purchases for an earlier day are stamped at noon, since the exact time isn't known.
@@ -311,9 +328,9 @@ function renderSpending() {
   const before = new Date(first.getFullYear(), first.getMonth() - 1, 1);
   const convert = calc.makeConvert(rates, budget.displayCurrency);
   const sort = sorter();
-  const now = monthSummary(spending, month, sort, convert);
+  const now = monthSummary(counted, month, sort, convert);
   // Part-way through a month, compare with the same part of the month before.
-  const last = monthSummary(spending, monthOf(before), sort, convert, month === thisMonth ? today().getDate() : 31);
+  const last = monthSummary(counted, monthOf(before), sort, convert, month === thisMonth ? today().getDate() : 31);
   const gap = now.total - last.total;
   const beforeName = before.toLocaleDateString("en-GB", { month: "long" });
   const compare = !last.total ? "" : Math.abs(gap) < 1 ? `The same as ${beforeName}.` : `${cash(Math.abs(gap))} ${gap > 0 ? "more" : "less"} than ${beforeName}${month === thisMonth ? " by this day" : ""}.`;
@@ -354,7 +371,7 @@ async function updateSpend(next) {
 const METHOD_LABEL = { account: "Check card or cash", credit: "Credit card", bill: "Already in your bills" };
 function spendingHtml(r) {
   const from = calc.ymd(r.lastPayday && calc.daysBetween(r.lastPayday, today()) < 45 ? r.lastPayday : calc.addDays(today(), -30));
-  const list = showAllSpending ? spending : spending.filter((s) => s.spentAt.slice(0, 10) >= from);
+  const list = showAllSpending ? counted : counted.filter((s) => s.spentAt.slice(0, 10) >= from);
   if (!list.length) return `<p class="empty">Nothing yet this pay period. Add what you spend above${alertKey ? "" : `, or <button class="link" data-act="go-alerts">have your Hana card alerts added for you</button>`}.</p>`;
   const convert = calc.makeConvert(rates, budget.displayCurrency);
   let html = "";
@@ -366,7 +383,7 @@ function spendingHtml(r) {
       const total = list.filter((x) => x.spentAt.startsWith(key) && x.method !== "bill").reduce((sum, x) => sum + (convert(x.amount, x.currency) || 0), 0);
       html += `<div class="day"><span>${dayLabel(calc.parseYMD(key))}</span><span class="num">${cash(total)}</span></div>`;
     }
-    const about = [METHOD_LABEL[s.method], s.installments > 1 ? `${s.installments} payments` : "", s.source === "alert" ? "from an alert" : ""].filter(Boolean).join(", ");
+    const about = [s.bill ? `Paid your ${esc(s.bill.name)} bill` : METHOD_LABEL[s.method], s.installments > 1 ? `${s.installments} payments` : "", s.source === "alert" ? "from an alert" : ""].filter(Boolean).join(", ");
     html += `<button class="row${s.id === newest ? " is-new" : ""}" data-act="edit-spend" data-id="${esc(s.id)}"><span class="text"><span>${esc(s.name || "Spending")}</span><span class="soft">${about}</span></span><span class="amount num">${cash(s.amount, s.currency)}</span></button>`;
   }
   if (!showAllSpending && list.length < spending.length) html += `<button class="link" style="margin-top:14px" data-act="all-spending">Show older spending</button>`;
@@ -399,7 +416,7 @@ function groupsHtml(items, act) {
   }).join("");
 }
 function renderBills() {
-  const r = calc.calculate(budget, spending, rates, today());
+  const r = calc.calculate(budget, counted, rates, today());
   const nextCard = r.cardBills.find((b) => b.due >= today());
   $("#screen-bills").innerHTML = `
     <div class="head"><h1>Bills</h1><button class="secondary" data-act="groups">Edit groups</button><button class="primary" data-act="add-bill">Add bill</button></div>
@@ -412,8 +429,8 @@ function renderBills() {
 
 // ---------- next month ----------
 function renderNext() {
-  const r = calc.calculateNextMonth(budget, spending, rates, today());
-  const now = calc.calculate(budget, spending, rates, today());
+  const r = calc.calculateNextMonth(budget, counted, rates, today());
+  const now = calc.calculate(budget, counted, rates, today());
   const month = r.start.toLocaleDateString("en-GB", { month: "long" });
   const biggest = Math.max(...r.byCategory.values(), 1);
   const bars = categories(budget, "expense").filter((c) => r.byCategory.has(c.id))
@@ -623,10 +640,10 @@ function editItem(listName, id) {
 }
 
 function editBalance() {
-  const r = calc.calculate({ ...budget, balanceSetAt: "", balancePaidIds: [] }, spending, rates, today());
+  const r = calc.calculate({ ...budget, balanceSetAt: "", balancePaidIds: [] }, counted, rates, today());
   // Only bills due today are uncertain: the balance may or may not already have them taken out.
   const due = r.upcoming.filter((e) => e.kind !== "income" && calc.daysBetween(today(), e.day) === 0);
-  const now = calc.calculate(budget, spending, rates, today()).balanceNow;
+  const now = calc.calculate(budget, counted, rates, today()).balanceNow;
   openSheet(`<h2>What's in your account now?</h2>
     ${field(`Balance (${budget.displayCurrency})`, moneyInput("balance", Math.max(0, calc.round2(now)), "autofocus"), "Use the number in your bank app. Payday keeps it up to date from here.")}
     ${due.length ? `<div data-checklist><p>Due today. Tick any that have already come out.</p>${due.length > 1 ? `<div class="check-row"><label><input type="checkbox" data-check-all /> <span class="soft">All of them</span></label></div>` : ""}${due.map((e) => `<div class="check-row"><label><input type="checkbox" data-check="${esc(e.id)}" /> ${esc(e.name)} ${cash(e.amount)}</label></div>`).join("")}</div>` : ""}
@@ -672,16 +689,19 @@ async function removeSpend(id, quiet) {
 function editSpend(id) {
   const item = spending.find((s) => s.id === id);
   const auto = sorter()({ ...item, category: "" });
+  const matched = counted.find((s) => s.id === id)?.bill;
   const autoName = auto && category(budget, "expense", auto).name;
   openSheet(`<h2>Edit spending</h2>
     ${field("On what?", `<input name="name" maxlength="80" value="${esc(item.name)}" />`)}
     <div class="pair">${field("Amount", moneyInput("amount", item.amount))}${field("Currency", currencySelect("currency", item.currency))}</div>
     <div class="grid2">${field("Date", `<input type="date" name="date" value="${item.spentAt.slice(0, 10)}" max="${calc.ymd(today())}" />`)}${field("Time", `<input type="time" name="time" value="${item.spentAt.slice(11, 16)}" />`)}</div>
     ${field("Category", `<select name="category">${options([["", autoName ? `Automatic (${autoName})` : "Not sorted"], ...categories(budget, "expense").map((c) => [c.id, c.name])], item.category)}</select>`, item.name ? "Your choice is remembered for this shop." : "")}
-    ${field("Count it as", `<select name="method">${options(Object.entries(METHOD_LABEL), item.method)}</select>`, "Choose “Already in your bills” if this pays a bill you've listed, so it isn't counted twice.")}
+    ${field("Count it as", `<select name="method">${options(Object.entries(METHOD_LABEL), matched ? "bill" : item.method)}</select>`, matched ? `Matched to your ${esc(matched.name)} bill, so it isn't counted twice. If that's wrong, choose how you paid.` : "Choose “Already in your bills” if this pays a bill you've listed, so it isn't counted twice.")}
     ${field("Credit card payments", `<select name="installments">${options(Array.from({ length: 24 }, (_, i) => [i + 1, i ? `${i + 1} months` : "All at once"]), item.installments)}</select>`)}
     ${foot("Save", "Delete")}`, (f) => {
     const next = { ...item, name: f.get("name").trim(), amount: amountOf(f.get("amount")), currency: f.get("currency"), method: f.get("method"), installments: Number(f.get("installments")), category: f.get("category") };
+    // Leaving a matched purchase alone keeps the match. Changing it means "this isn't a bill".
+    if (matched) Object.assign(next, next.method === "bill" ? { method: item.method, billId: item.billId } : { billId: "none" });
     if (!next.amount) return "Enter an amount.";
     if (!f.get("date")) return "Pick a date.";
     const sameMinute = `${f.get("date")}T${f.get("time") || "12:00"}` === item.spentAt.slice(0, 16);
@@ -797,6 +817,22 @@ const actions = {
     });
   },
   "all-spending": () => { showAllSpending = true; render(); },
+  "go-bills": () => go("bills"),
+  "is-bill": (id, el) => {
+    const item = spending.find((s) => s.id === id);
+    const bill = budget.expenses.find((b) => b.id === el.dataset.bill);
+    const before = bill.amount;
+    updateSpend({ ...item, billId: bill.id }).then(() => {
+      if (item.amount !== before) { bill.amount = item.amount; save(); }
+      toast(`Counted as your ${bill.name} bill`, () => {
+        if (bill.amount !== before) { bill.amount = before; save(); }
+        updateSpend(item).catch((error) => showError(error.message));
+      });
+    }).catch((error) => showError(error.message));
+  },
+  "not-bill": (id) => {
+    updateSpend({ ...spending.find((s) => s.id === id), billId: "none" }).catch((error) => showError(error.message));
+  },
   "go-alerts": () => { go("settings"); $("#alerts").scrollIntoView(); },
   "add-bill": () => editItem("expenses"),
   "edit-bill": (id) => editItem("expenses", id),
@@ -806,7 +842,7 @@ const actions = {
   "edit-next-income": (id) => editItem("previewIncomes", id),
   "add-next-bill": () => editItem("previewExpenses"),
   "edit-next-bill": (id) => editItem("previewExpenses", id),
-  "use-leftover": () => { budget.previewStartingBalance = calc.round2(Math.max(0, calc.calculate(budget, spending, rates, today()).leftover)); save(); },
+  "use-leftover": () => { budget.previewStartingBalance = calc.round2(Math.max(0, calc.calculate(budget, counted, rates, today()).leftover)); save(); },
   groups: editGroups,
   "group-row": () => { const l = $("#sheet [data-edit-list]"); l.insertAdjacentHTML("beforeend", groupRow({ id: `g_${newId().slice(0, 13)}`, name: "" })); $("input", l.lastElementChild).focus(); },
   "drop-row": (id, el) => el.closest(".edit-row").remove(),

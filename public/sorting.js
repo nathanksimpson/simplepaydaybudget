@@ -1,7 +1,7 @@
 // Works out which category each purchase belongs to, and which purchases to offer as one-tap buttons.
 // Order of trust: what you chose for this purchase, what you chose for the same shop before, then a guess.
 
-const squash = (name) => String(name || "").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+export const squash = (name) => String(name || "").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 // "스타벅스 잠실점" and "스타벅스 강남점" share a first word, so sorting one branch sorts them all.
 const firstWord = (name) => {
   const word = squash(String(name || "").trim().split(/\s+/)[0]);

@@ -187,12 +187,12 @@ export function sampleData(today) {
       expenses: [
         bill("Rent", 550000, 6, "housing", "home"), bill("Maintenance fee", 92000, 6, "utilities", "home"),
         bill("Gas and electric", 61000, 11, "utilities", "home"), bill("Phone", 45000, 3, "utilities"),
-        bill("Health insurance", 78000, 14, "insurance"), bill("Netflix", 13500, 9, "subscriptions"),
+        bill("Health insurance", 78000, 14, "insurance"), bill("Netflix", 13500, 2, "subscriptions"),
       ],
       previewIncomes: [{ name: "Salary", amount: 2700000, category: "paycheck", currency: "KRW" }],
     }),
     spending: [
-      buy("Coffee", 4500, 0, "00:01"), buy("Emart", 38200, -1, "19:12", "account", "alert"), buy("Lunch", 9000, -1, "12:20"), buy("Bus card top-up", 20000, -1, "08:05"),
+      buy("NETFLIX.COM", 13500, 0, "00:02", "credit", "alert"), buy("SKT", 45000, 0, "00:03", "account", "alert"), buy("Coffee", 4500, 0, "00:01"), buy("Emart", 38200, -1, "19:12", "account", "alert"), buy("Lunch", 9000, -1, "12:20"), buy("Bus card top-up", 20000, -1, "08:05"),
       buy("Coupang", 27900, -2, "21:40", "credit", "alert"), buy("Lunch", 9000, -2, "12:31"), buy("GS25", 3400, -3, "22:10", "account", "alert"), buy("Coffee", 4500, -3, "08:40"),
       buy("Hongdae Books", 16500, -3, "18:02", "account", "alert"), buy("Lunch", 9000, -6, "12:25"), buy("Emart", 52100, -33, "18:30", "account", "alert"), buy("Olive Young", 23800, -36, "17:10", "credit", "alert"), buy("Lunch", 9000, -38, "12:30"),
     ],

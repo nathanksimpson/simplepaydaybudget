@@ -126,6 +126,8 @@ input[type=checkbox] { width: 20px; height: 20px; margin: 0; accent-color: var(-
 .figures > div:first-child { padding-left: 0; border: 0; }
 .figures dt, .figures .label { font-size: 14px; color: var(--soft); }
 .figures strong { display: block; font-size: 21px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.ask { background: var(--surface); border-left: 5px solid var(--gold); border-radius: 4px 12px 12px 4px; padding: 14px 18px; margin-top: 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; }
+.ask p { flex: 1 1 260px; }
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 40px; padding-top: 26px; }
 .two h2 { margin-bottom: 6px; }
 

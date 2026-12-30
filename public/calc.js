@@ -124,7 +124,15 @@ export function calculate(budget, spending, rates, today) {
   const start = clock ? parseYMD(clock) : today;
   const until = payday || addDays(today, 1);
   const paid = new Set(budget.balancePaidIds || []);
-  const alreadyPaid = (id, day) => paid.has(id) && ymd(day) === ymd(start);
+  // Bills your card alerts show as paid. If that was before the balance was typed in, the balance
+  // already shows it. If after, take it off the balance now rather than waiting for the due date.
+  const paidBefore = new Set();
+  const paidSince = new Set();
+  for (const item of spending) {
+    if (item.paidWith !== "account") continue;
+    (!clock || item.spentAt >= clock ? paidSince : paidBefore).add(`${item.bill.id}|${item.billDay}`);
+  }
+  const alreadyPaid = (id, day) => (paid.has(id) && ymd(day) === ymd(start)) || paidBefore.has(`${id}|${ymd(day)}`);
 
   const events = [];
   for (const bill of budget.expenses) {
@@ -172,8 +180,9 @@ export function calculate(budget, spending, rates, today) {
     }
   }
 
-  const past = events.filter((e) => e.day < today);
-  const ahead = events.filter((e) => e.day >= today);
+  const done = (e) => e.day < today || paidSince.has(`${e.id}|${ymd(e.day)}`);
+  const past = events.filter(done);
+  const ahead = events.filter((e) => !done(e));
   const total = (list) => list.reduce((sum, e) => sum + (e.kind === "income" ? e.amount : -e.amount), 0);
   const balanceNow = budget.currentBalance - fromAccount + total(past);
   const leftover = balanceNow + total(ahead);

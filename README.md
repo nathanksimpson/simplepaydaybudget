@@ -8,6 +8,7 @@ Shows how much you can safely spend today. Cloudflare Worker + D1 database.
 | `public/calc.js` | All money and date maths, no screen code |
 | `public/data.js` | Shape of a saved budget, categories, backups, sample data |
 | `public/alerts.js` | Reads Hana payment alerts (used by the page and the server) |
+| `public/matching.js` | Spots purchases that pay a listed bill |
 | `public/sorting.js` | Sorts spending into categories, finds repeat purchases |
 | `public/sortable.js` | Drag to reorder |
 | `server/index.js` | Accounts and budget saving |

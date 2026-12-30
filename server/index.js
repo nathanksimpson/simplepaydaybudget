@@ -1125,35 +1125,45 @@ CREATE INDEX IF NOT EXISTS idx_preview_expenses_user ON preview_expenses(user_id
 var DEMO_EMAIL = "demo@local.test";
 var DEMO_PASSWORD = "payday-demo";
 // Raise this number whenever the tables or columns below change. It makes the setup run once more.
-var SCHEMA_VERSION = "3";
+var SCHEMA_VERSION = "4";
 var databaseReady = false;
+// Every column added since the first version: table, column, type.
+var ADDED_COLUMNS = [
+  ["budgets", "display_currency", "TEXT NOT NULL DEFAULT 'USD'"],
+  ["incomes", "currency", "TEXT NOT NULL DEFAULT 'USD'"],
+  ["expenses", "currency", "TEXT NOT NULL DEFAULT 'USD'"],
+  ["budgets", "preview_starting_balance", "REAL NOT NULL DEFAULT 0"],
+  ["budgets", "preview_included_ids", "TEXT NOT NULL DEFAULT '[]'"],
+  ["budgets", "preview_excluded_ids", "TEXT NOT NULL DEFAULT '[]'"],
+  ["budgets", "custom_income_categories", "TEXT NOT NULL DEFAULT '[]'"],
+  ["budgets", "custom_expense_categories", "TEXT NOT NULL DEFAULT '[]'"],
+  ["budgets", "income_category_order", "TEXT NOT NULL DEFAULT '[]'"],
+  ["budgets", "expense_category_order", "TEXT NOT NULL DEFAULT '[]'"],
+  ["budgets", "preview_expense_overrides", "TEXT NOT NULL DEFAULT '{}'"],
+  ["budgets", "bill_groups", "TEXT NOT NULL DEFAULT '[]'"],
+  ["budgets", "bill_group_order", "TEXT NOT NULL DEFAULT '[]'"],
+  ["expenses", "group_id", "TEXT NOT NULL DEFAULT ''"],
+  ["preview_expenses", "group_id", "TEXT NOT NULL DEFAULT ''"],
+  ["spending", "category", "TEXT NOT NULL DEFAULT ''"],
+  ["budgets", "balance_set_at", "TEXT"],
+  ["budgets", "balance_paid_ids", "TEXT NOT NULL DEFAULT '[]'"],
+  ["budgets", "card_payment_day", "INTEGER NOT NULL DEFAULT 0"],
+  ["budgets", "card_closing_day", "INTEGER NOT NULL DEFAULT 31"],
+  ["budgets", "card_closing_same_month", "INTEGER NOT NULL DEFAULT 0"],
+  ["budgets", "check_card_digits", "TEXT NOT NULL DEFAULT ''"],
+  ["spending", "bill_id", "TEXT NOT NULL DEFAULT ''"]
+];
 async function applySchema(db) {
-  const statements = `${SCHEMA_SQL};${SPENDING_SCHEMA}`.split(";").map((part) => part.trim()).filter(Boolean);
-  for (const statement of statements) {
-    await db.prepare(statement).run();
+  // A batch is one trip to the database, however many statements are in it.
+  await db.batch(`${SCHEMA_SQL};${SPENDING_SCHEMA}`.split(";").map((part) => part.trim()).filter(Boolean).map((sql) => db.prepare(sql)));
+  const tables = [...new Set(ADDED_COLUMNS.map(([table]) => table))];
+  const found = await db.prepare(
+    tables.map((table) => `SELECT '${table}' AS t, name FROM pragma_table_info('${table}')`).join(" UNION ALL ")
+  ).all();
+  const have = new Set(found.results.map((row) => `${row.t}.${row.name}`));
+  for (const [table, column, definition] of ADDED_COLUMNS) {
+    if (!have.has(`${table}.${column}`)) await addColumnIfMissing(db, table, column, definition);
   }
-  await addColumnIfMissing(db, "budgets", "display_currency", "TEXT NOT NULL DEFAULT 'USD'");
-  await addColumnIfMissing(db, "incomes", "currency", "TEXT NOT NULL DEFAULT 'USD'");
-  await addColumnIfMissing(db, "expenses", "currency", "TEXT NOT NULL DEFAULT 'USD'");
-  await addColumnIfMissing(db, "budgets", "preview_starting_balance", "REAL NOT NULL DEFAULT 0");
-  await addColumnIfMissing(db, "budgets", "preview_included_ids", "TEXT NOT NULL DEFAULT '[]'");
-  await addColumnIfMissing(db, "budgets", "preview_excluded_ids", "TEXT NOT NULL DEFAULT '[]'");
-  await addColumnIfMissing(db, "budgets", "custom_income_categories", "TEXT NOT NULL DEFAULT '[]'");
-  await addColumnIfMissing(db, "budgets", "custom_expense_categories", "TEXT NOT NULL DEFAULT '[]'");
-  await addColumnIfMissing(db, "budgets", "income_category_order", "TEXT NOT NULL DEFAULT '[]'");
-  await addColumnIfMissing(db, "budgets", "expense_category_order", "TEXT NOT NULL DEFAULT '[]'");
-  await addColumnIfMissing(db, "budgets", "preview_expense_overrides", "TEXT NOT NULL DEFAULT '{}'");
-  await addColumnIfMissing(db, "budgets", "bill_groups", "TEXT NOT NULL DEFAULT '[]'");
-  await addColumnIfMissing(db, "budgets", "bill_group_order", "TEXT NOT NULL DEFAULT '[]'");
-  await addColumnIfMissing(db, "expenses", "group_id", "TEXT NOT NULL DEFAULT ''");
-  await addColumnIfMissing(db, "preview_expenses", "group_id", "TEXT NOT NULL DEFAULT ''");
-  await addColumnIfMissing(db, "spending", "category", "TEXT NOT NULL DEFAULT ''");
-  await addColumnIfMissing(db, "budgets", "balance_set_at", "TEXT");
-  await addColumnIfMissing(db, "budgets", "balance_paid_ids", "TEXT NOT NULL DEFAULT '[]'");
-  await addColumnIfMissing(db, "budgets", "card_payment_day", "INTEGER NOT NULL DEFAULT 0");
-  await addColumnIfMissing(db, "budgets", "card_closing_day", "INTEGER NOT NULL DEFAULT 31");
-  await addColumnIfMissing(db, "budgets", "card_closing_same_month", "INTEGER NOT NULL DEFAULT 0");
-  await addColumnIfMissing(db, "budgets", "check_card_digits", "TEXT NOT NULL DEFAULT ''");
 }
 __name(applySchema, "applySchema");
 async function addColumnIfMissing(db, table, column, definition) {
