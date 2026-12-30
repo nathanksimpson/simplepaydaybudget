@@ -1,6 +1,6 @@
 // Screens and clicks. The maths lives in calc.js and the saved-data rules in data.js.
 import * as calc from "./calc.js";
-import { CURRENCIES, SWATCHES, categories, category, cleanBudget, customKey, newId, orderKey, readBackup, sampleData } from "./data.js";
+import { CURRENCIES, SWATCHES, categories, category, cleanBudget, customKey, freshColor, newId, orderKey, readBackup, sampleData } from "./data.js";
 import { makeSortable } from "./sortable.js";
 import { parseAlert } from "./alerts.js";
 import { makeSorter, monthSummary, repeats } from "./sorting.js";
@@ -462,7 +462,7 @@ function spendingHtml(r) {
 function upcomingHtml(r) {
   if (!r.upcoming.length) return `<p class="empty">No bills before payday. ${budget.expenses.length ? "" : `<button class="link" data-act="add-bill">Add your first bill</button>`}</p>`;
   return r.upcoming.map((e) => {
-    const cat = e.kind === "card" ? "var(--blue)" : category(budget, e.kind === "income" ? "income" : "expense", e.category).color;
+    const cat = e.kind === "card" ? "var(--blue)" : e.kind === "income" ? "var(--income)" : category(budget, "expense", e.category).color;
     return `<div class="row"><span class="dot" style="--cat:${esc(cat)}"></span><span class="when">${dateLabel(e.day)}</span><span class="text"><span>${esc(e.name || "Unnamed")}</span></span><span class="amount num">${e.kind === "income" ? "+" : ""}${cash(e.amount)}</span></div>`;
   }).join("");
 }
@@ -473,16 +473,17 @@ function billRow(item, act) {
   const dateField = type === "income" ? "payDate" : "dueDate";
   const next = item.recurring === "none" ? calc.parseYMD(item[dateField]) : calc.nextOccurrence(item[dateField], item.recurring, today());
   const when = next ? `${repeatLabel(item.recurring)}, ${item.recurring === "none" ? "" : "next "}${dateLabel(next)}` : "No date, so it isn't counted yet";
-  return `<div class="bill-row" data-id="${esc(item.id)}">${HANDLE}<button class="row" data-act="edit-${act}" data-id="${esc(item.id)}"><span class="dot" style="--cat:${esc(category(budget, type, item.category).color)}"></span><span class="text"><span>${esc(item.name || "Unnamed")}</span><span class="soft${next ? "" : " bad-text"}">${when}</span></span><span class="amount num">${cash(item.amount, item.currency)}</span></button></div>`;
+  return `<div class="bill-row" data-id="${esc(item.id)}">${HANDLE}<button class="row" data-act="edit-${act}" data-id="${esc(item.id)}">${act === "income" ? `<span class="dot" style="--cat:var(--income)"></span>` : ""}<span class="text"><span>${esc(item.name || "Unnamed")}</span><span class="soft${next ? "" : " bad-text"}">${when}</span></span><span class="amount num">${cash(item.amount, item.currency)}</span></button></div>`;
 }
-function groupsHtml(items, act) {
-  const groups = [...budget.billGroups, { id: "", name: budget.billGroups.length ? "No group" : "" }];
+function groupsHtml(items) {
   const convert = calc.makeConvert(rates, budget.displayCurrency);
-  return groups.map((g) => {
-    const mine = items.filter((i) => (i.groupId || "") === g.id);
-    if (!g.id && !mine.length && budget.billGroups.length && items.length) return "";
-    const total = mine.reduce((s, i) => s + (convert(i.amount, i.currency) || 0), 0);
-    return `${g.name ? `<div class="group-name"><h3>${esc(g.name)}</h3><span class="soft num">${cash(total)}</span></div>` : ""}<div class="panel"><div class="bill-list" data-group="${esc(g.id)}">${mine.map((i) => billRow(i, act)).join("")}</div></div>`;
+  const known = categories(budget, "expense");
+  const home = (bill) => (known.some((c) => c.id === bill.category) ? bill.category : "other");
+  return known.map((c) => {
+    const mine = items.filter((bill) => home(bill) === c.id);
+    if (!mine.length) return "";
+    const total = mine.reduce((sum, bill) => sum + (convert(bill.amount, bill.currency) || 0), 0);
+    return `<div class="group-name" style="--cat:${esc(c.color)}"><h3>${esc(c.name)}</h3><span class="soft num">${cash(total)}</span></div><div class="panel"><div class="bill-list" data-group="${esc(c.id)}">${mine.map((bill) => billRow(bill, "bill")).join("")}</div></div>`;
   }).join("");
 }
 function renderBills() {
@@ -491,9 +492,9 @@ function renderBills() {
   $("#screen-bills").innerHTML = `
     <div class="head"><h1>Money in</h1><button class="${budget.incomes.length ? "secondary" : "primary"}" data-act="add-income">Add income</button></div>
     ${budget.incomes.length ? `<div class="panel"><div class="bill-list" data-incomes>${budget.incomes.map((i) => billRow(i, "income")).join("")}</div></div>` : `<p class="soft">Add your salary and anything else that comes in. If it repeats, Payday starts each new pay period for you.</p>`}
-    <div class="head section"><h1>Bills</h1><button class="secondary" data-act="groups">Edit groups</button><button class="primary" data-act="add-bill">Add bill</button></div>
+    <div class="head section"><h1>Bills</h1><button class="secondary" data-act="cats" data-type="expense">Edit categories</button><button class="primary" data-act="add-bill">Add bill</button></div>
     ${nextCard ? `<div class="panel"><div class="row"><span class="dot" style="--cat:var(--blue)"></span><span class="text"><span>Credit card bill</span><span class="soft">Due ${dateLabel(nextCard.due)}, added up from ${plural(nextCard.count, "purchase")}</span></span><span class="amount num">${cash(nextCard.amount)}</span></div></div>` : ""}
-    ${budget.expenses.length ? `<div id="bill-groups">${groupsHtml(budget.expenses, "bill")}</div>` : `<p class="empty">Add rent, phone, insurance and anything else that comes out regularly. Payday sets the money aside so today's number is safe to spend.</p>`}
+    ${budget.expenses.length ? `<div id="bill-groups">${groupsHtml(budget.expenses)}</div>` : `<p class="empty">Add rent, phone, insurance and anything else that comes out regularly. Payday sets the money aside so today's number is safe to spend.</p>`}
     `;
 }
 
@@ -505,11 +506,11 @@ function renderNext() {
   const biggest = Math.max(...r.byCategory.values(), 1);
   const bars = categories(budget, "expense").filter((c) => r.byCategory.has(c.id))
     .map((c) => `<span>${esc(c.name)}</span><i style="--cat:${esc(c.color)};width:${(r.byCategory.get(c.id) / biggest) * 100}%"></i><span class="num">${cash(r.byCategory.get(c.id))}</span>`).join("");
-  const groups = [...budget.billGroups, { id: "", name: "No group" }];
-  const checks = groups.map((g) => {
-    const mine = budget.expenses.filter((b) => b.groupId === g.id);
+  const known = categories(budget, "expense");
+  const checks = known.map((g) => {
+    const mine = budget.expenses.filter((b) => (known.some((c) => c.id === b.category) ? b.category : "other") === g.id);
     if (!mine.length) return "";
-    return `${budget.billGroups.length ? `<div class="day"><span>${esc(g.name)}</span></div>` : ""}${mine.map((b) => {
+    return `<div class="day"><span>${esc(g.name)}</span></div>${mine.map((b) => {
       const on = calc.isIncludedNextMonth(budget, b);
       return `<div class="check-row${on ? "" : " off"}"><label><input type="checkbox" data-check="${esc(b.id)}"${on ? " checked" : ""} /><span class="dot" style="--cat:${esc(category(budget, "expense", b.category).color)}"></span><span class="text">${esc(b.name || "Unnamed")}</span></label><input class="amount-input" data-money data-override="${esc(b.id)}" inputmode="decimal" aria-label="${esc(b.name)} amount in ${month}" value="${grouped(calc.nextMonthAmount(budget, b))}" /></div>`;
     }).join("")}`;
@@ -527,7 +528,7 @@ function renderNext() {
         </div></div>
         ${r.missing.length ? `<p class="notice bad" style="margin:12px 0">${esc(r.missing.join(", "))} amounts aren't counted until exchange rates load.</p>` : ""}
         <div class="section"><div class="head"><h2>Money in</h2><button class="secondary" data-act="add-next-income">Add for ${month} only</button></div>
-          <div class="panel">${calc.regularIncome(budget, today()).map((i) => `<button class="row" data-act="edit-income" data-id="${esc(i.id)}"><span class="dot" style="--cat:${esc(category(budget, "income", i.category).color)}"></span><span class="text"><span>${esc(i.name || "Unnamed")}</span><span class="soft">Repeats${i.times > 1 ? `, ${i.times} times this month` : ""}</span></span><span class="amount num">${cash(i.amount * i.times, i.currency)}</span></button>`).join("")}${simple(budget.previewIncomes, "edit-next-income", "income") || calc.regularIncome(budget, today()).length ? simple(budget.previewIncomes, "edit-next-income", "income") : `<p class="empty">Add the pay you expect in ${month}.</p>`}
+          <div class="panel">${calc.regularIncome(budget, today()).map((i) => `<button class="row" data-act="edit-income" data-id="${esc(i.id)}"><span class="dot" style="--cat:var(--income)"></span><span class="text"><span>${esc(i.name || "Unnamed")}</span><span class="soft">Repeats${i.times > 1 ? `, ${i.times} times this month` : ""}</span></span><span class="amount num">${cash(i.amount * i.times, i.currency)}</span></button>`).join("")}${simple(budget.previewIncomes, "edit-next-income", "income") || calc.regularIncome(budget, today()).length ? simple(budget.previewIncomes, "edit-next-income", "income") : `<p class="empty">Add the pay you expect in ${month}.</p>`}
           <div class="check-row" style="border:0"><label for="starting">Left from this pay period</label><input id="starting" class="amount-input" data-money data-starting inputmode="decimal" placeholder="0" value="${grouped(budget.previewStartingBalance)}" /></div></div>
           ${now.payday && now.leftover > 0 ? `<button class="link" style="margin-top:10px" data-act="use-leftover">Use what's left now, ${cash(now.leftover)}</button>` : ""}</div>
         ${bars ? `<div class="section"><h2>Where it goes</h2><div class="bars">${bars}</div></div>` : ""}
@@ -638,7 +639,7 @@ function renderSettings() {
       <form data-form="try-alert" style="display:grid;gap:10px">${field("Check an alert", `<textarea name="text" placeholder="Paste a Hana payment alert"></textarea>`, "See how Payday reads it before you set up your phone.")}<div class="actions"><button class="secondary">Read this alert</button></div><div id="alert-result" role="status"></div></form>
       ${field("Last 4 digits of your check card (optional)", `<input id="digits" inputmode="numeric" maxlength="4" value="${esc(budget.checkCardDigits)}" style="max-width:140px" />`, "Helps when an alert doesn't say 체크.")}
     </section>
-    <section class="settings-block"><h2>Categories</h2><div class="actions"><button class="secondary" data-act="cats" data-type="expense">Spending and bill categories</button><button class="secondary" data-act="cats" data-type="income">Income categories</button></div></section>
+    <section class="settings-block"><h2>Categories</h2><p class="soft">One list for your bills and your spending.</p><div class="actions"><button class="secondary" data-act="cats" data-type="expense">Edit categories</button></div></section>
     <section class="settings-block"><h2>Appearance</h2><div class="segment" role="group" aria-label="Appearance">${[["system", "Match device"], ["light", "Light"], ["dark", "Dark"]].map(([v, l]) => `<button type="button" data-theme-pick="${v}" aria-pressed="${v === theme}">${l}</button>`).join("")}</div></section>
     <section class="settings-block"><h2>Backup</h2><div class="actions"><button class="secondary" data-act="export">Download backup</button><button class="secondary" data-act="import">Restore a backup</button><button class="link danger" data-act="reset">Clear my budget</button></div></section>
     ${demo ? "" : securityHtml()}
@@ -837,20 +838,19 @@ function editItem(listName, id) {
   const { type, date, noun, dateLabel: when } = LISTS[listName];
   const existing = budget[listName].find((i) => i.id === id);
   if (!existing && budget[listName].length >= 50) return toast("You can have up to 50 here.");
-  const item = existing || { id: newId(), name: "", amount: 0, currency: budget.displayCurrency, recurring: listName === "expenses" ? "monthly" : listName === "incomes" ? payRepeat() : "none", [date]: listName === "incomes" && !budget.incomes.length ? calc.ymd(calc.paydays(budget, today()).next || today()) : "", category: type === "income" ? "paycheck" : "other", ...(type === "expense" ? { groupId: "" } : {}) };
+  const item = existing || { id: newId(), name: "", amount: 0, currency: budget.displayCurrency, recurring: listName === "expenses" ? "monthly" : listName === "incomes" ? payRepeat() : "none", [date]: listName === "incomes" && !budget.incomes.length ? calc.ymd(calc.paydays(budget, today()).next || today()) : "", category: type === "income" ? (hasPay() ? "other" : "paycheck") : "other" };
   openSheet(`<h2>${existing ? "Edit" : "Add"} ${noun}</h2>
     ${field("Name", `<input name="name" maxlength="80" value="${esc(item.name)}" ${existing ? "" : "autofocus"} />`)}
     <div class="pair">${field("Amount", moneyInput("amount", item.amount))}${field("Currency", currencySelect("currency", item.currency))}</div>
     ${when ? `<div class="grid2">${field(when, `<input type="date" name="date" value="${item[date]}" />`)}${field("Repeats", `<select name="recurring">${options(REPEATS, item.recurring)}</select>`)}</div>` : ""}
-    ${field("Category", `<select name="category">${catOptions(type, item.category)}</select>`)}
-    ${type === "expense" && budget.billGroups.length ? field("Group", `<select name="group">${options([["", "No group"], ...budget.billGroups.map((g) => [g.id, g.name])], item.groupId)}</select>`) : ""}
+    ${type === "expense" ? field("Category", `<select name="category">${catOptions(type, item.category)}</select>`)
+      : `<label class="check"><input type="checkbox" name="isPay"${item.category === "paycheck" ? " checked" : ""} /> This is my regular pay</label>`}
     ${foot(existing ? "Save" : `Add ${noun}`, existing ? "Delete" : "")}`, (f) => {
     const amount = amountOf(f.get("amount"));
     if (!amount) return "Enter an amount.";
     if (when && !f.get("date")) return "Pick a date, so Payday knows when to count it.";
-    const next = { ...item, name: f.get("name").trim(), amount, currency: f.get("currency"), category: f.get("category") };
+    const next = { ...item, name: f.get("name").trim(), amount, currency: f.get("currency"), category: type === "expense" ? f.get("category") : f.has("isPay") ? "paycheck" : item.category === "paycheck" ? "other" : item.category };
     if (when) { next[date] = f.get("date"); next.recurring = f.get("recurring"); }
-    if (f.has("group")) next.groupId = f.get("group");
     budget[listName] = existing ? budget[listName].map((i) => (i.id === item.id ? next : i)) : [...budget[listName], next];
     save();
   });
@@ -933,7 +933,7 @@ function editSpend(id) {
     const moveTo = f.get("budget");
     if (moveTo && moveTo !== budgetId) {
       // Bill matches and custom categories belong to the old budget, so they don't move with it.
-      const moved = { ...next, billId: "", category: next.category.startsWith("c") ? "" : next.category, method: next.method === "bill" ? "account" : next.method };
+      const moved = { ...next, billId: "", category: budget.customExpenseCategories.some((c) => c.id === next.category) ? "" : next.category, method: next.method === "bill" ? "account" : next.method };
       api(at(`/api/spending/${id}`), "PUT", { ...moved, moveTo }).then(() => {
         spending = spending.filter((s) => s.id !== id);
         render();
@@ -1031,23 +1031,9 @@ function editButton(id) {
   });
 }
 
-// ---------- groups and categories ----------
-function editGroups() {
-  openSheet(`<h2>Bill groups</h2><p class="soft">Drag to change the order. Deleting a group keeps its bills.</p>
-    <div class="bill-list" style="min-height:0" data-edit-list>${budget.billGroups.map(groupRow).join("")}</div>
-    <button type="button" class="secondary" data-act="group-row">Add group</button>${foot("Save groups")}`, () => {
-    const rows = $$("#sheet .edit-row").map((row) => ({ id: row.dataset.id, name: $("input", row).value.trim().slice(0, 32) })).filter((g) => g.name).slice(0, 20);
-    budget.billGroups = rows;
-    budget.billGroupOrder = rows.map((g) => g.id);
-    const kept = new Set(budget.billGroupOrder);
-    for (const list of [budget.expenses, budget.previewExpenses]) list.forEach((b) => { if (!kept.has(b.groupId)) b.groupId = ""; });
-    save();
-  });
-}
-const groupRow = (g) => `<div class="edit-row" data-id="${esc(g.id)}">${HANDLE}<input value="${esc(g.name)}" maxlength="32" aria-label="Group name" placeholder="Group name" /><button type="button" class="link danger" data-act="drop-row">Delete</button></div>`;
-
+// ---------- categories ----------
 function editCategories(type) {
-  openSheet(`<h2>${type === "income" ? "Income" : "Spending and bill"} categories</h2><p class="soft">Drag to change the order in menus. You can edit the ones you've added.</p>
+  openSheet(`<h2>Categories</h2><p class="soft">Used for your bills and your spending. Drag to change the order. You can rename or delete the ones you've added.</p>
     <div data-edit-list>${categories(budget, type).map((c) => `<div class="edit-row" data-id="${esc(c.id)}">${HANDLE}<span class="dot" style="--cat:${esc(c.color)}"></span><span style="flex:1;padding:8px">${esc(c.name)}</span>${c.custom ? `<button type="button" class="link" data-act="edit-cat" data-type="${type}" data-id="${esc(c.id)}">Edit</button>` : ""}</div>`).join("")}</div>
     <button type="button" class="secondary" data-act="edit-cat" data-type="${type}">Add category</button>
     <div class="sheet-foot"><button class="primary">Done</button></div>`, () => {});
@@ -1055,8 +1041,8 @@ function editCategories(type) {
 function editCategory(type, id) {
   const key = customKey(type);
   const existing = budget[key].find((c) => c.id === id);
-  if (!existing && budget[key].length >= 20) return toast("You can add up to 20 categories.");
-  const colour = existing?.color || SWATCHES.find((s) => !budget[key].some((c) => c.color === s)) || SWATCHES[0];
+  if (!existing && budget[key].length >= 40) return toast("You can add up to 40 categories.");
+  const colour = existing?.color || freshColor(budget[key]);
   const colours = SWATCHES.includes(colour) ? SWATCHES : [colour, ...SWATCHES];
   openSheet(`<h2>${existing ? "Edit" : "Add"} category</h2>${field("Name", `<input name="name" maxlength="32" value="${esc(existing?.name || "")}" autofocus />`)}
     <div class="swatches" role="radiogroup" aria-label="Colour">${colours.map((c) => `<label><input type="radio" name="color" value="${c}" aria-label="${c}"${c === colour ? " checked" : ""} /><i style="background:${c}"></i></label>`).join("")}</div>
@@ -1068,6 +1054,8 @@ function editCategory(type, id) {
     save();
   });
   onDelete(() => {
+    const before = structuredClone(budget);
+    toast(`${existing.name} deleted. Its bills are now in Other`, () => { budget = before; save(); });
     budget[key] = budget[key].filter((c) => c.id !== id);
     for (const list of type === "income" ? [budget.incomes, budget.previewIncomes] : [budget.expenses, budget.previewExpenses]) list.forEach((i) => { if (i.category === id) i.category = "other"; });
     save();
@@ -1087,7 +1075,7 @@ makeSortable($("#screen-bills"), {
       const next = [];
       $$("#bill-groups .bill-list").forEach((l) => $$(".bill-row", l).forEach((row) => {
         const bill = budget.expenses.find((b) => b.id === row.dataset.id);
-        if (bill) next.push({ ...bill, groupId: l.dataset.group });
+        if (bill) next.push({ ...bill, category: l.dataset.group });
       }));
       if (next.length === budget.expenses.length) budget.expenses = next;
     }
@@ -1105,7 +1093,7 @@ makeSortable($("#sheet"), {
       return save();
     }
     const type = $("#sheet [data-act=edit-cat]")?.dataset.type;
-    if (!type) return; // groups are saved with their button
+    if (!type) return;
     budget[orderKey(type)] = $$(".edit-row", list).map((r) => r.dataset.id);
     save();
   },
@@ -1189,9 +1177,6 @@ const actions = {
   "open-budget": async (id) => { closeSheet(); if (await openBudget(id)) scrollTo(0, 0); },
   "add-budget": addBudget,
   "edit-budget": (id) => editBudget(id),
-  groups: editGroups,
-  "group-row": () => { const l = $("#sheet [data-edit-list]"); l.insertAdjacentHTML("beforeend", groupRow({ id: `g_${newId().slice(0, 13)}`, name: "" })); $("input", l.lastElementChild).focus(); },
-  "drop-row": (id, el) => el.closest(".edit-row").remove(),
   cats: (id, el) => editCategories(el.dataset.type),
   "edit-cat": (id, el) => editCategory(el.dataset.type, id),
   "unread-drop": async (id) => { await api(`/api/unread/${id}`, "DELETE").catch(() => {}); unread = unread.filter((u) => u.id !== id); render(); },

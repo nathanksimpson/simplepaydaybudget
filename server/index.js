@@ -634,7 +634,7 @@ function parseCustomCategories(value) {
   if (!Array.isArray(raw)) return [];
   const categories = [];
   const seen = /* @__PURE__ */ new Set();
-  for (const item of raw.slice(0, 20)) {
+  for (const item of raw.slice(0, 40)) {
     if (!item || typeof item !== "object") continue;
     const row = item;
     const name = toText(row.name, 32);
@@ -671,7 +671,7 @@ function parseCategoryOrder(value, builtins, customs) {
   const ordered = [];
   const seen = /* @__PURE__ */ new Set();
   if (Array.isArray(raw)) {
-    for (const item of raw.slice(0, 40)) {
+    for (const item of raw.slice(0, 60)) {
       const id = String(item ?? "").trim().slice(0, 64);
       if (!id || !allowed.has(id) || seen.has(id)) continue;
       seen.add(id);

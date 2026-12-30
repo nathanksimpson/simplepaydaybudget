@@ -7,6 +7,7 @@
   --page: #edf2ee; --surface: #fff; --ink: #17322a; --soft: #546b62; --line: #cfdad3;
   --green: #1d5a48; --green-ink: #1d5a48; --on-green: #f2f8f4; --on-green-soft: #b9d3c7;
   --gold: #eab63e; --gold-ink: #2d2205; --blue: #3f63a0; --red: #b5411f; --tint: #e2ebe5;
+  --income: #2f8f66;
   --control: 44px;
   color-scheme: light;
 }
@@ -161,7 +162,9 @@ button.row:hover, .bill-row:hover { background: color-mix(in srgb, var(--tint) 6
 .section { padding-top: 34px; }
 .panel { background: var(--surface); border-radius: 12px; padding: 4px 18px; }
 .panel .row:last-child, .panel .bill-row:last-child { border-bottom: 0; }
-.group-name { display: flex; justify-content: space-between; padding: 20px 2px 8px; }
+.group-name { display: flex; align-items: center; gap: 10px; padding: 20px 2px 8px; }
+.group-name::before { content: ""; width: 14px; height: 14px; border-radius: 4px; background: var(--cat); }
+.group-name .num { margin-left: auto; }
 .bill-list { min-height: 20px; }
 .bill-row { display: flex; align-items: center; border-bottom: 1px solid var(--line); background: var(--surface); }
 .bill-row .row { border: 0; flex: 1; min-width: 0; }

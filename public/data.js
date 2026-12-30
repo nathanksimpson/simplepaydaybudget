@@ -53,6 +53,14 @@ export const BUILT_IN = {
 };
 export const SWATCHES = ["#be123c", "#c2410c", "#b45309", "#65a30d", "#15803d", "#0d9488", "#0369a1", "#1d4ed8", "#4338ca", "#6d28d9", "#db2777", "#475569"];
 
+// The suggested colour that looks least like any already in use.
+export function freshColor(custom) {
+  const rgb = (hex) => [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16));
+  const used = [...BUILT_IN.expense.map(([, , color]) => color), ...custom.map((c) => c?.color).filter((c) => /^#[0-9a-f]{6}$/i.test(c))].map(rgb);
+  const gap = (hex) => Math.min(...used.map((u) => Math.hypot(...rgb(hex).map((v, i) => v - u[i]))));
+  return [...SWATCHES].sort((a, b) => gap(b) - gap(a))[0];
+}
+
 const CUSTOM = { income: "customIncomeCategories", expense: "customExpenseCategories" };
 const ORDER = { income: "incomeCategoryOrder", expense: "expenseCategoryOrder" };
 export const customKey = (type) => CUSTOM[type];
@@ -90,15 +98,40 @@ function homeCurrency() {
   }
 }
 
+// Bills used to have a category and a group. Now there's only category. A bill keeps its category if it
+// has one; if it was only "Other", its group's name becomes its category. Safe to run again and again.
+export function groupsToCategories(d) {
+  const groups = list(d.billGroups).filter((g) => g?.id && text(g.name, 32));
+  if (!groups.length) return d;
+  const custom = [...list(d.customExpenseCategories)];
+  const order = ids(d.expenseCategoryOrder);
+  const becomes = new Map();
+  const categoryFor = (group) => {
+    if (!becomes.has(group.id)) {
+      const same = (name) => String(name ?? "").trim().toLowerCase() === text(group.name).toLowerCase();
+      const existing = custom.find((c) => same(c?.name))?.id || BUILT_IN.expense.find(([, name]) => same(name))?.[0];
+      if (!existing) {
+        custom.push({ id: group.id, name: text(group.name, 32), color: freshColor(custom) });
+        order.unshift(group.id);
+      }
+      becomes.set(group.id, existing || group.id);
+    }
+    return becomes.get(group.id);
+  };
+  const move = (rows) => list(rows).map((row) => {
+    const group = groups.find((g) => g.id === row?.groupId);
+    const unsorted = !row?.category || row.category === "other";
+    return { ...row, category: group && unsorted ? categoryFor(group) : row?.category, groupId: "" };
+  });
+  return { ...d, expenses: move(d.expenses), previewExpenses: move(d.previewExpenses), customExpenseCategories: custom, expenseCategoryOrder: order, billGroups: [], billGroupOrder: [] };
+}
+
 // Everything loaded from the server or a file goes through here, so the screens can trust it.
 export function cleanBudget(raw) {
-  const d = raw && typeof raw === "object" ? raw : {};
-  const custom = (value) => list(value).slice(0, 20).map((c) => ({ id: text(c?.id, 64) || newId(), name: text(c?.name, 32), color: /^#[0-9a-f]{6}$/i.test(c?.color) ? c.color : "#475569" })).filter((c) => c.name);
+  const d = groupsToCategories(raw && typeof raw === "object" ? raw : {});
+  const custom = (value) => list(value).slice(0, 40).map((c) => ({ id: text(c?.id, 64) || newId(), name: text(c?.name, 32), color: /^#[0-9a-f]{6}$/i.test(c?.color) ? c.color : "#475569" })).filter((c) => c.name);
   const untouched = !d.currentBalance && !list(d.incomes).length && !list(d.expenses).length && !d.manualDate && !d.anchorDate;
   const currency = untouched && (!d.displayCurrency || d.displayCurrency === "USD") ? homeCurrency() : oneOf(d.displayCurrency, CODES, "USD");
-  const groups = list(d.billGroups).slice(0, 20).map((g) => ({ id: text(g?.id, 64) || newId(), name: text(g?.name, 32) })).filter((g) => g.name);
-  const groupRank = new Map(ids(d.billGroupOrder).map((id, i) => [id, i]));
-  groups.sort((a, b) => (groupRank.get(a.id) ?? 99) - (groupRank.get(b.id) ?? 99));
   const row = (item) => ({
     id: text(item?.id, 64) || newId(),
     name: text(item?.name),
@@ -107,7 +140,7 @@ export function cleanBudget(raw) {
     currency: oneOf(item?.currency, CODES, currency),
   });
   const incomes = (value) => list(value).slice(0, 50).map((i) => ({ ...row(i), payDate: date(i?.payDate), category: text(i?.category, 64) || "paycheck" }));
-  const expenses = (value) => list(value).slice(0, 50).map((i) => ({ ...row(i), dueDate: date(i?.dueDate), category: text(i?.category, 64) || "other", groupId: groups.some((g) => g.id === i?.groupId) ? i.groupId : "" }));
+  const expenses = (value) => list(value).slice(0, 50).map((i) => ({ ...row(i), dueDate: date(i?.dueDate), category: text(i?.category, 64) || "other" }));
   const overrides = {};
   for (const [id, entry] of Object.entries(d.previewExpenseOverrides || {})) overrides[id] = { amount: money(entry?.amount) };
   return {
@@ -135,8 +168,8 @@ export function cleanBudget(raw) {
     customExpenseCategories: custom(d.customExpenseCategories),
     incomeCategoryOrder: ids(d.incomeCategoryOrder),
     expenseCategoryOrder: ids(d.expenseCategoryOrder),
-    billGroups: groups,
-    billGroupOrder: groups.map((g) => g.id),
+    billGroups: [], // empty on purpose: tells the server to clear the old groups
+    billGroupOrder: [],
     balanceSetAt: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(d.balanceSetAt) ? d.balanceSetAt : "",
     balancePaidIds: ids(d.balancePaidIds),
     cardPaymentDay: day(d.cardPaymentDay, 0),
@@ -179,16 +212,15 @@ export function readBackup(jsonText) {
 export function sampleData(today) {
   const at = (n, time) => `${ymd(addDays(today, n))}T${time}:00`;
   const on = (n) => ymd(addDays(today, n));
-  const bill = (name, amount, n, cat, groupId = "") => ({ id: newId(), name, amount, dueDate: on(n), recurring: "monthly", currency: "KRW", category: cat, groupId });
+  const bill = (name, amount, n, cat) => ({ id: newId(), name, amount, dueDate: on(n), recurring: "monthly", currency: "KRW", category: cat });
   const buy = (name, amount, n, time, method = "account", source = "typed") => ({ id: newId(), name, amount, currency: "KRW", spentAt: at(n, time), method, installments: 1, source });
   const main = {
     budget: cleanBudget({
       currentBalance: 1640000, displayCurrency: "KRW", balanceSetAt: at(-4, "09:00"),
       scheduleMode: "recurring", recurrenceType: "monthly", anchorDate: on(19), interval: 1,
-      billGroups: [{ id: "home", name: "Home" }], billGroupOrder: ["home"],
       expenses: [
-        bill("Rent", 550000, 6, "housing", "home"), bill("Maintenance fee", 92000, 6, "utilities", "home"),
-        bill("Gas and electric", 61000, 11, "utilities", "home"), bill("Phone", 45000, 3, "utilities"),
+        bill("Rent", 550000, 6, "housing"), bill("Maintenance fee", 92000, 6, "utilities"),
+        bill("Gas and electric", 61000, 11, "utilities"), bill("Phone", 45000, 3, "utilities"),
         bill("Health insurance", 78000, 14, "insurance"), bill("Netflix", 13500, 2, "subscriptions"),
       ],
       incomes: [{ name: "Salary", amount: 2700000, payDate: on(19), recurring: "monthly", category: "paycheck", currency: "KRW" }],
