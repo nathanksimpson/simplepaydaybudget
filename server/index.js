@@ -185,6 +185,7 @@ async function handleGetBudget(env, user, budgetId) {
     cardClosingDay: budget.card_closing_day ?? 31,
     cardClosingSameMonth: Boolean(budget.card_closing_same_month),
     checkCardDigits: budget.check_card_digits ?? "",
+    cardStatements: JSON.parse(budget.card_statements || "{}"),
     quickButtons: JSON.parse(budget.quick_buttons || "[]"),
     hideRepeats: Boolean(budget.hide_repeats),
     previewMonth: budget.preview_month ?? "",
@@ -276,6 +277,7 @@ async function handlePutBudget(request, env, user, budgetId) {
         card_closing_day = COALESCE(?, card_closing_day),
         card_closing_same_month = COALESCE(?, card_closing_same_month),
         check_card_digits = COALESCE(?, check_card_digits),
+        card_statements = COALESCE(?, card_statements),
         quick_buttons = COALESCE(?, quick_buttons),
         hide_repeats = COALESCE(?, hide_repeats),
         preview_month = COALESCE(?, preview_month),
@@ -288,6 +290,7 @@ async function handlePutBudget(request, env, user, budgetId) {
       extra.cardClosingDay,
       extra.cardClosingSameMonth,
       extra.checkCardDigits,
+      extra.cardStatements,
       extra.quickButtons,
       extra.hideRepeats,
       extra.previewMonth,
@@ -511,6 +514,7 @@ function parseBudget(payload) {
       cardClosingDay: dayOrNull(raw.cardClosingDay, 1),
       cardClosingSameMonth: typeof raw.cardClosingSameMonth === "boolean" ? Number(raw.cardClosingSameMonth) : null,
       checkCardDigits: typeof raw.checkCardDigits === "string" ? raw.checkCardDigits.replace(/\D/g, "").slice(0, 4) : null,
+      cardStatements: raw.cardStatements && typeof raw.cardStatements === "object" ? JSON.stringify(cleanStatements(raw.cardStatements, displayCurrency)) : null,
       quickButtons: Array.isArray(raw.quickButtons) ? JSON.stringify(raw.quickButtons.slice(0, 12).map((b) => ({
         id: toText(b?.id, 64) || randomId(),
         name: toText(b?.name, 80),
@@ -523,6 +527,13 @@ function parseBudget(payload) {
       previewLeftover: typeof raw.previewLeftover === "boolean" ? Number(raw.previewLeftover) : null
     }
   };
+}
+// Amounts typed from card statements, by due date. Only the newest 24 are kept.
+function cleanStatements(raw, fallback) {
+  return Object.fromEntries(Object.entries(raw)
+    .filter(([due, s]) => /^\d{4}-\d{2}-\d{2}$/.test(due) && s && Number.isFinite(Number(s.amount)) && Number(s.amount) >= 0 && Number(s.amount) <= 1e12 && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(s.at))
+    .sort(([a], [b]) => b.localeCompare(a)).slice(0, 24)
+    .map(([due, s]) => [due, { amount: toMoney(s.amount), currency: asCurrency(s.currency, fallback), at: s.at }]));
 }
 function dayOrNull(value, lowest) {
   const day = Number(value);
@@ -935,7 +946,7 @@ CREATE INDEX IF NOT EXISTS idx_preview_incomes_user ON preview_incomes(user_id);
 CREATE INDEX IF NOT EXISTS idx_preview_expenses_user ON preview_expenses(user_id);
 `;
 // Raise this number whenever the tables or columns below change. It makes the setup run once more.
-var SCHEMA_VERSION = "9";
+var SCHEMA_VERSION = "10";
 var databaseReady = false;
 // Every column added since the first version: table, column, type.
 var ADDED_COLUMNS = [
@@ -966,6 +977,7 @@ var ADDED_COLUMNS = [
   ["alert_keys", "budget_id", "TEXT NOT NULL DEFAULT 'main'"],
   ["budgets", "name", "TEXT NOT NULL DEFAULT ''"],
   ["budgets", "quick_buttons", "TEXT NOT NULL DEFAULT '[]'"],
+  ["budgets", "card_statements", "TEXT NOT NULL DEFAULT '{}'"],
   ["budgets", "hide_repeats", "INTEGER NOT NULL DEFAULT 0"],
   ["budgets", "preview_month", "TEXT NOT NULL DEFAULT ''"],
   ["budgets", "preview_leftover", "INTEGER"],

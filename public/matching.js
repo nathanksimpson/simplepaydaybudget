@@ -41,7 +41,7 @@ export function matchBills(spending, bills, payday, income = false) {
       .filter((d) => !taken.has(`${bill.id}|${ymd(d)}`) && !(payday && d >= payday))
       .sort((a, b) => Math.abs(daysBetween(spent, a)) - Math.abs(daysBetween(spent, b)))[0];
   };
-  const oldestFirst = [...spending].reverse().filter((s) => s.method !== "bill" && (s.method === "deposit") === income && s.billId !== "none" && s.installments <= 1);
+  const oldestFirst = [...spending].reverse().filter((s) => s.method !== "bill" && s.method !== "cardpay" && (s.method === "deposit") === income && s.billId !== "none" && s.installments <= 1);
   for (const item of oldestFirst) { // what you've confirmed goes first
     const bill = item.billId && bills.find((b) => b.id === item.billId);
     const day = bill && nearest(item, bill);

@@ -39,8 +39,9 @@ function readTransfer(raw, nowLocal) {
   if (/승인/.test(text.replace(/가승인/g, ""))) return null;
   // A card company saying it got your payment isn't income.
   if (goesIn && /대금|납부|수납|상환|대출/.test(text)) return null;
-  // Card bills are already counted, and check card payments send their own alert.
-  if (!goesIn && /카드|체크/.test(text)) return null;
+  // Check card payments send their own alert.
+  if (!goesIn && /체크/.test(text)) return null;
+  const cardBill = !goesIn && /카드/.test(text);
   // Balances and fees also end in 원, so drop them before looking for the amount.
   let rest = text.replace(NOT_THE_PURCHASE, " ").replace(/수수료\s*[:：]?\s*[\d,]+\s*원/g, " ");
   const won = rest.match(/([\d,]*\d)\s*원/);
@@ -55,6 +56,12 @@ function readTransfer(raw, nowLocal) {
     .replace(new RegExp(`(?:^|\\s)\\[?${BANK}\\]?(?=\\s|,|$)`, "gi"), " ")
     .replace(/[\d*]+(?:-[\d*]+)+|\(?\*[\d*]+\)?|입금(액|자|자명)?|출금(액)?|자동이체|(이체|송금)\s*(완료|했\S*)?|잔액|계좌|통장/g, " ")
     .replace(/[|\[\](){}<>:：,]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+  if (cardBill) {
+    // Paying a card company. Without 대금 or 선결제 it could be something else, so the server also checks the date.
+    const sure = /대금|선결제|카드\s*값/.test(text);
+    if (!sure && !new RegExp(`(?:^|[\\s→])${BANK}\\s*카드(?=\\s|$|\\))`).test(text)) return null;
+    return { type: "cardpay", transfer: true, sure, amount, currency: "KRW", spentAt: `${date}T${time}`, hasTime, name: "Card bill payment", method: "cardpay", installments: 1, cardDigits: "" };
+  }
   return {
     type: goesIn ? "deposit" : "spend", transfer: true, amount, currency: "KRW", spentAt: `${date}T${time}`, hasTime,
     name: name || (goesIn ? "Deposit" : "Transfer"), method: goesIn ? "deposit" : "account", installments: 1, cardDigits: "",

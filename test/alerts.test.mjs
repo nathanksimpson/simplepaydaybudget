@@ -28,7 +28,7 @@ test("cancel", () => {
   assert.deepEqual([a.type, a.amount, a.name], ["cancel", 12500, "스타벅스 잠실점"]);
 });
 test("things that are not purchases", () => {
-  for (const t of ["[하나카드] 인증번호 123456 결제 12,000원", "하나은행 출금 4,500원 하나카드 잔액 80,000원", "하나카드 1월 결제예정금액 512,000원 결제일 01/14", "하나카드 승인거절 5,000원 한도초과", "내일 만나요"]) {
+  for (const t of ["[하나카드] 인증번호 123456 결제 12,000원", "하나카드 1월 결제예정금액 512,000원 결제일 01/14", "하나카드 승인거절 5,000원 한도초과", "내일 만나요"]) {
     assert.equal(p(t).type, "ignore", t);
   }
 });
@@ -105,5 +105,12 @@ test("transfers out come off your balance", () => {
   assert.equal(p("입금 5,000원\n입출금통장(7393) ← 홍길동").name, "홍길동");
 });
 test("transfers that would count twice are skipped", () => {
-  for (const t of ["출금 512,000원\n입출금통장(7393) → 하나카드", "출금 512,000원\n입출금통장(7393) → 카드대금", "출금 100,000원\n입출금통장(7393) → 세이프박스", "하나은행 출금 4,500원 체크카드 스타벅스 잔액 80,000원", "출금 취소 5,000원 홍길동", "자동이체 예정 45,000원 SKT"]) assert.equal(p(t).type, "ignore", t);
+  for (const t of ["출금 100,000원\n입출금통장(7393) → 세이프박스", "하나은행 출금 4,500원 체크카드 스타벅스 잔액 80,000원", "출금 취소 5,000원 홍길동", "자동이체 예정 45,000원 SKT"]) assert.equal(p(t).type, "ignore", t);
+});
+test("paying the card company is a card bill payment, not spending", () => {
+  for (const [t, sure] of [["출금 512,000원\n입출금통장(7393) → 하나카드", false], ["출금 512,000원\n입출금통장(7393) → 카드대금", true], ["하나은행 01/02 08:41 출금 512,000원 하나카드대금 잔액 80,000원", true], ["출금 100,000원 신한카드 선결제", true]]) {
+    const a = p(t);
+    assert.deepEqual([a.type, a.method, a.sure], ["cardpay", "cardpay", sure], t);
+  }
+  assert.equal(p("출금 30,000원\n입출금통장(7393) → 기프트카드샵").type, "ignore");
 });

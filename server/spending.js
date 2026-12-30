@@ -1,6 +1,7 @@
 // Spending log, phone key, and the address phones send card payment alerts to.
 import { parseAlert } from "../public/alerts.js";
-import { balanceSetAt, checkCardDigits, listBudgets, ownsBudget, startClock } from "./budgets.js";
+import { CARD_LATE_DAYS, addDays, cardIsSet, daysBetween, nextCardDue, parseYMD } from "../public/calc.js";
+import { balanceSetAt, cardDates, checkCardDigits, listBudgets, ownsBudget, startClock } from "./budgets.js";
 
 export const SPENDING_SCHEMA = `
 CREATE TABLE IF NOT EXISTS spending (
@@ -36,7 +37,7 @@ CREATE TABLE IF NOT EXISTS unread_alerts (
 )
 `;
 
-const METHODS = ["account", "credit", "bill", "deposit"];
+const METHODS = ["account", "credit", "bill", "deposit", "cardpay"];
 const LOCAL_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/;
 const MAX_ALERTS_PER_DAY = 300;
 
@@ -204,6 +205,15 @@ export async function handleAlert(request, env) {
   const alert = parseAlert(text, now, await checkCardDigits(env, userId, budgetId));
   if (alert.type === "ignore") return reply({ result: "ignored", reason: alert.reason });
 
+  if (alert.type === "cardpay") {
+    // Only means something once the card's dates are set. Before that, card spending comes off straight away.
+    const card = await cardDates(env, userId, budgetId);
+    if (!cardIsSet(card)) return reply({ result: "ignored", reason: "bank" });
+    const day = parseYMD(alert.spentAt);
+    const due = nextCardDue(card, addDays(day, -CARD_LATE_DAYS));
+    if (!alert.sure && daysBetween(day, due) > 1) return reply({ result: "ignored", reason: "bank" });
+  }
+
   const dayAgo = new Date(Date.now() - 86400 * 1000).toISOString();
   const recent = await env.DB.prepare("SELECT COUNT(*) AS n FROM spending WHERE user_id = ? AND source = 'alert' AND created_at > ?").bind(userId, dayAgo).first();
   if (recent.n >= MAX_ALERTS_PER_DAY) return reply({ error: "Too many alerts today." }, 429);
@@ -213,7 +223,7 @@ export async function handleAlert(request, env) {
   if (alert.type === "cancel") {
     // Take off the newest matching purchase from the last 90 days.
     const match = await env.DB.prepare(
-      `SELECT id FROM spending WHERE user_id = ? AND source = 'alert' AND method <> 'deposit' AND text_hash NOT LIKE 't:%' AND amount = ? AND currency = ? AND spent_at >= ?
+      `SELECT id FROM spending WHERE user_id = ? AND source = 'alert' AND method NOT IN ('deposit', 'cardpay') AND text_hash NOT LIKE 't:%' AND amount = ? AND currency = ? AND spent_at >= ?
        ORDER BY (name = ?) DESC, (method = ?) DESC, spent_at DESC LIMIT 1`,
     ).bind(userId, alert.amount, alert.currency, shiftSeconds(now, -90 * 86400), alert.name, alert.method).first();
     if (!match) return keepUnread(env, userId, text, now);
@@ -230,7 +240,7 @@ export async function handleAlert(request, env) {
   }
   // A check card payment can also send an account alert (출금). Same amount within three minutes, one of each kind,
   // is one payment. Transfers are marked by a "t:" in front of their text hash.
-  if (alert.method === "account") {
+  if (alert.method === "account" || alert.type === "cardpay") {
     const pair = await env.DB.prepare(
       `SELECT id FROM spending WHERE user_id = ? AND source = 'alert' AND method = 'account' AND amount = ? AND currency = ?
        AND created_at > ? AND (text_hash LIKE 't:%') = ? LIMIT 1`,

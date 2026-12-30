@@ -221,6 +221,9 @@ export function cleanBudget(raw, today = new Date()) {
     cardClosingDay: day(d.cardClosingDay, 31) || 31,
     cardClosingSameMonth: Boolean(d.cardClosingSameMonth),
     checkCardDigits: text(d.checkCardDigits, 4),
+    cardStatements: Object.fromEntries(Object.entries(d.cardStatements && typeof d.cardStatements === "object" ? d.cardStatements : {})
+      .filter(([due, s]) => date(due) && s && Number(s.amount) >= 0 && /^\d{4}-\d{2}-\d{2}T/.test(s.at))
+      .map(([due, s]) => [due, { amount: money(s.amount), currency: oneOf(s.currency, CODES, currency), at: s.at }])),
     quickButtons: list(d.quickButtons).slice(0, 12).map((b) => ({ id: text(b?.id, 64) || newId(), name: text(b?.name), amount: money(b?.amount), currency: oneOf(b?.currency, CODES, currency), method: oneOf(b?.method, ["account", "credit"], "account") })).filter((b) => b.name),
     hideRepeats: Boolean(d.hideRepeats),
   }, d, today);
@@ -268,6 +271,7 @@ export function sampleData(today) {
         bill("Health insurance", 78000, 14, "insurance"), bill("Netflix", 13500, 2, "subscriptions"),
       ],
       incomes: [{ name: "Salary", amount: 2700000, payDate: on(19), recurring: "monthly", category: "paycheck", currency: "KRW" }],
+      cardPaymentDay: 14, cardClosingDay: 31,
       quickButtons: [{ name: "Bus", amount: 1500, currency: "KRW" }, { name: "Convenience store", amount: 0, currency: "KRW" }],
     }),
     spending: [

@@ -302,3 +302,8 @@ h2:focus { outline: none; }
   .hero-number.long { font-size: 34px; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+.card-past { margin-top: 12px; }
+.card-past summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; font-weight: 600; }
+.sheet button.row { color: inherit; font: inherit; }
+#card ~ .ask { margin-bottom: 14px; }

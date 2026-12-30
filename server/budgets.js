@@ -46,10 +46,11 @@ export async function readExtra(env, userId, id) {
   return row ? JSON.parse(row.data) : null;
 }
 export async function writeExtra(env, userId, id, data) {
-  const { balancePaidIds, cardClosingSameMonth, quickButtons, hideRepeats, previewLeftover, ...rest } = data;
+  const { balancePaidIds, cardClosingSameMonth, quickButtons, hideRepeats, previewLeftover, cardStatements, ...rest } = data;
   const next = { ...rest };
   if (balancePaidIds != null) next.balancePaidIds = JSON.parse(balancePaidIds);
   if (cardClosingSameMonth != null) next.cardClosingSameMonth = Boolean(cardClosingSameMonth);
+  if (cardStatements != null) next.cardStatements = JSON.parse(cardStatements);
   if (quickButtons != null) next.quickButtons = JSON.parse(quickButtons);
   if (hideRepeats != null) next.hideRepeats = Boolean(hideRepeats);
   if (previewLeftover != null) next.previewLeftover = Boolean(previewLeftover);
@@ -72,6 +73,11 @@ export async function startClock(env, userId, id, start) {
       "UPDATE extra_budgets SET data = json_set(data, '$.balanceSetAt', ?) WHERE id = ? AND user_id = ? AND COALESCE(json_extract(data, '$.balanceSetAt'), '') = ''",
     ).bind(start, id, userId).run();
   }
+}
+export async function cardDates(env, userId, id) {
+  if (id !== MAIN) return (await readExtra(env, userId, id)) || {};
+  const row = await env.DB.prepare("SELECT card_payment_day AS d FROM budgets WHERE user_id = ?").bind(userId).first();
+  return { cardPaymentDay: row?.d ?? 0 };
 }
 export async function checkCardDigits(env, userId, id) {
   if (id === MAIN) return (await env.DB.prepare("SELECT check_card_digits AS d FROM budgets WHERE user_id = ?").bind(userId).first())?.d ?? "";
