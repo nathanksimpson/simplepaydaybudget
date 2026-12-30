@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { matchBills } from "../public/matching.js";
+import { matchBills, matchIncomes } from "../public/matching.js";
 import { calculate } from "../public/calc.js";
 const bill = (name, amount, dueDate) => ({ id: name, name, amount, dueDate, recurring: "monthly", currency: "KRW", category: "other" });
 let n = 0;
@@ -45,4 +45,36 @@ test("paying a bill early moves it out of the balance, without changing what's l
 });
 test("a bill paid before the balance was typed in isn't taken off again", () => {
   assert.equal(total([buy("Phone", 45000, 26, { spentAt: "2026-12-26T07:00:00" })]).leftover, 300000);
+});
+
+// ---------- deposits ----------
+const T = (d, m = 12, y = 2026) => new Date(y, m - 1, d);
+const pay = { id: "pay", name: "Salary", amount: 2600000, currency: "KRW", payDate: "2026-06-25", recurring: "monthly", category: "paycheck" };
+const plan = (o = {}) => ({ currentBalance: 100000, displayCurrency: "KRW", savingsGoalEnabled: false, savingsGoal: 0, scheduleMode: "recurring", recurrenceType: "monthly", anchorDate: "2026-06-25", interval: 1, incomes: [pay], expenses: [], balanceSetAt: "2026-12-20T09:00:00", balancePaidIds: [], cardPaymentDay: 0, cardClosingDay: 31, cardClosingSameMonth: false, ...o });
+const paidIn = (amount, day, o = {}) => buy("심슨어학원", amount, day, { method: "deposit", ...o });
+const sums = (list, day, b = plan()) => calculate(b, matchIncomes(list, b.incomes).list, null, day);
+
+test("a deposit raises the balance and isn't spending", () => {
+  const r = sums([paidIn(50000, 21)], T(21));
+  assert.deepEqual([r.balanceNow, r.spentToday], [150000, 0]);
+});
+test("a deposit from before the balance was typed in changes nothing", () => assert.equal(sums([paidIn(50000, 19)], T(21)).balanceNow, 100000));
+test("pay is counted once, whether it lands early, on the day or late", () => {
+  for (const day of [23, 25, 27]) {
+    const r = sums([paidIn(2600000, day)], T(28));
+    assert.equal(r.balanceNow, 2700000, `arrived on the ${day}th`);
+    assert.equal(r.newPay.balance, 2700000);
+  }
+});
+test("early pay waits for payday, so it isn't spent in the old pay period", () => assert.equal(sums([paidIn(2600000, 23)], T(23)).leftover, 100000));
+test("pay with a different amount asks, then uses what really arrived", () => {
+  const short = paidIn(2480000, 25);
+  assert.equal(matchIncomes([short], [pay]).ask[0].bill.id, "pay");
+  assert.equal(sums([{ ...short, billId: "pay" }], T(26)).balanceNow, 2580000);
+  assert.equal(sums([{ ...short, billId: "none" }], T(26)).balanceNow, 5180000);
+});
+test("a small deposit near payday isn't mistaken for pay", () => assert.equal(matchIncomes([paidIn(50000, 25)], [pay]).ask.length, 0));
+test("deposits never match bills, and purchases never match income", () => {
+  assert.deepEqual(kinds(run([paidIn(13500, 27, { name: "NETFLIX.COM" })])), ["deposit"]);
+  assert.deepEqual(kinds(matchIncomes([buy("Laptop", 2600000, 25)], [pay])), ["account"]);
 });

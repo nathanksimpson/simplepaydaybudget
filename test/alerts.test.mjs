@@ -53,8 +53,8 @@ test("KakaoBank cancellations", () => {
     assert.deepEqual([a.type, a.amount, a.name], ["cancel", 4600, "카카오T택시"]);
   }
 });
-test("KakaoBank money in and out isn't a purchase", () => {
-  for (const t of ["출금 58,900원\n입출금통장(7393) → 쿠팡", "입금 62,800원\n쿠팡 → 입출금통장(7393)", "입금 4,600원\n카카오T택시_가승인 → 입출금통장(7393)", "입금 120원\n카드 결제 리워드 → 입출금통장(7393)", "카드 결제 실패 4,300원\n체크카드(1300) | 스타벅스"]) {
+test("KakaoBank money going out isn't a purchase", () => {
+  for (const t of ["출금 58,900원\n입출금통장(7393) → 쿠팡", "카드 결제 실패 4,300원\n체크카드(1300) | 스타벅스"]) {
     assert.equal(p(t).type, "ignore", t);
   }
 });
@@ -79,3 +79,19 @@ test("shops that share a bank's name keep it", () => {
   }
 });
 test("a title that repeats the card's name", () => assert.equal(p("하나카드\n하나카드(1234)승인 4,600원 일시불 01/02 08:41 이마트24").name, "이마트24"));
+test("deposits are money in", () => {
+  for (const [t, amount, name] of [
+    ["입금 62,800원\n쿠팡 → 입출금통장(7393)", 62800, "쿠팡"],
+    ["입금 50,000원 홍길동 → 입출금통장(7393) 잔액 123,450원", 50000, "홍길동"],
+    ["입금 50,000원 · 잔액 123,450원\n홍길동 → 입출금통장(7393)", 50000, "홍길동"],
+    ["입금 120원\n카드 결제 리워드 → 입출금통장(7393)", 120, "카드 결제 리워드"],
+    ["[Web발신]\n하나은행 01/02 08:41\n123-******-45607\n입금 50,000원\n홍길동\n잔액 812,000원", 50000, "홍길동"],
+  ]) {
+    const a = p(t);
+    assert.deepEqual([a.type, a.method, a.amount, a.name], ["deposit", "deposit", amount, name], t);
+  }
+  assert.equal(p("하나은행 01/02 08:41 입금 50,000원 홍길동").spentAt, "2027-01-02T08:41:00");
+});
+test("your own savings, notices and transfers out aren't deposits", () => {
+  for (const t of ["입금 100,000원\n세이프박스 → 입출금통장(7393)", "출금 100,000원\n입출금통장(7393) → 홍길동", "1월 5일까지 50,000원을 입금해 주세요", "입금 예정 금액 50,000원", "하나카드 결제대금 512,000원 입금 완료"]) assert.equal(p(t).type, "ignore", t);
+});

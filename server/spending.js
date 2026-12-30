@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS unread_alerts (
 )
 `;
 
-const METHODS = ["account", "credit", "bill"];
+const METHODS = ["account", "credit", "bill", "deposit"];
 const LOCAL_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/;
 const MAX_ALERTS_PER_DAY = 300;
 
@@ -213,7 +213,7 @@ export async function handleAlert(request, env) {
   if (alert.type === "cancel") {
     // Take off the newest matching purchase from the last 90 days.
     const match = await env.DB.prepare(
-      `SELECT id FROM spending WHERE user_id = ? AND source = 'alert' AND amount = ? AND currency = ? AND spent_at >= ?
+      `SELECT id FROM spending WHERE user_id = ? AND source = 'alert' AND method <> 'deposit' AND amount = ? AND currency = ? AND spent_at >= ?
        ORDER BY (name = ?) DESC, (method = ?) DESC, spent_at DESC LIMIT 1`,
     ).bind(userId, alert.amount, alert.currency, shiftSeconds(now, -90 * 86400), alert.name, alert.method).first();
     if (!match) return keepUnread(env, userId, text, now);
@@ -224,8 +224,8 @@ export async function handleAlert(request, env) {
   // Two phones may report the same purchase with different wording, so compare the facts as well.
   if (alert.hasTime) {
     const twin = await env.DB.prepare(
-      "SELECT id FROM spending WHERE user_id = ? AND source = 'alert' AND has_time = 1 AND amount = ? AND currency = ? AND spent_at = ?",
-    ).bind(userId, alert.amount, alert.currency, alert.spentAt).first();
+      "SELECT id FROM spending WHERE user_id = ? AND source = 'alert' AND has_time = 1 AND amount = ? AND currency = ? AND spent_at = ? AND (method = 'deposit') = ?",
+    ).bind(userId, alert.amount, alert.currency, alert.spentAt, alert.type === "deposit" ? 1 : 0).first();
     if (twin) return reply({ result: "duplicate" });
   }
   // With no time in the message, the same text within the same two minutes counts as a repeat.

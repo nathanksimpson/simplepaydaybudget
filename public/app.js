@@ -4,7 +4,7 @@ import { CURRENCIES, SWATCHES, categories, category, cleanBudget, customKey, fre
 import { makeSortable } from "./sortable.js";
 import { parseAlert } from "./alerts.js";
 import { makeSorter, monthSummary, repeats } from "./sorting.js";
-import { matchBills } from "./matching.js";
+import { matchBills, matchIncomes } from "./matching.js";
 import qrcode from "./qrcode.js";
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -230,8 +230,10 @@ function toast(message, undo) {
 // Your purchases with the ones that pay a listed bill marked, so nothing is counted twice.
 let counted = [];
 let askBills = [];
+let askIncomes = [];
 function match() {
   ({ list: counted, ask: askBills } = matchBills(spending, budget.expenses, calc.paydays(budget, today()).next));
+  ({ list: counted, ask: askIncomes } = matchIncomes(counted, budget.incomes));
 }
 
 // ---------- drawing ----------
@@ -305,6 +307,7 @@ function renderToday() {
     me.notice ? `<div class="ask"><p><strong>${me.notice.kind === "password" ? "Your password was reset" : "Two-step login was turned off"}</strong> by the owner of this app on ${dateLabel(new Date(me.notice.at))}. If you didn't ask for that, change your password and tell them.</p><div class="actions"><button class="secondary" data-act="notice-ok">OK, I know</button></div></div>` : "",
     !demo && !me.hasRecovery && remembered("paydayRecoveryLater") !== email ? `<div class="ask"><p><strong>Save a recovery code.</strong> It's the only way back in if you forget your password.</p><div class="actions"><button class="primary" data-act="recovery">Get my code</button><button class="secondary" data-act="recovery-later">Later</button></div></div>` : "",
     undated.length ? `<div class="ask"><p><strong>${undated.length === 1 ? `${esc(undated[0].name || "One bill")} has no date` : `${undated.length} bills have no date`}</strong>, so ${undated.length === 1 ? "it isn't" : "they aren't"} counted and today's number may be too high.</p><div class="actions"><button class="secondary" data-act="${undated.length === 1 ? "edit-bill" : "go-bills"}" data-id="${esc(undated[0].id)}">Add ${undated.length === 1 ? "a date" : "dates"}</button></div></div>` : "",
+    ...askIncomes.slice(0, 3).map(({ item, bill }) => `<div class="ask"><p>Was the ${cash(item.amount, item.currency)} from <strong>${esc(item.name)}</strong> your <strong>${esc(bill.name || "Unnamed")}</strong>? It's listed as ${cash(bill.amount, bill.currency)}, so it may be counted twice.</p><div class="actions"><button class="primary" data-act="is-income" data-id="${esc(item.id)}" data-bill="${esc(bill.id)}">Yes, count it once</button><button class="secondary" data-act="not-bill" data-id="${esc(item.id)}">No, it's extra</button></div></div>`),
     ...askBills.slice(0, 3).map(({ item, bill }) => {
       const same = item.amount === bill.amount;
       return `<div class="ask"><p>Was <strong>${esc(item.name || "this")}</strong>, ${cash(item.amount, item.currency)}, your <strong>${esc(bill.name || "Unnamed")}</strong> bill?${same ? "" : ` It's listed as ${cash(bill.amount, bill.currency)}.`}</p><div class="actions"><button class="primary" data-act="is-bill" data-id="${esc(item.id)}" data-bill="${esc(bill.id)}">${same ? "Yes" : `Yes, update it to ${cash(item.amount, item.currency)}`}</button><button class="secondary" data-act="not-bill" data-id="${esc(item.id)}">No</button></div></div>`;
@@ -449,11 +452,12 @@ function spendingHtml(r) {
     const key = s.spentAt.slice(0, 10);
     if (key !== current) {
       current = key;
-      const total = counted.filter((x) => x.spentAt.startsWith(key) && x.method !== "bill").reduce((sum, x) => sum + (convert(x.amount, x.currency) || 0), 0);
+      const total = counted.filter((x) => x.spentAt.startsWith(key) && x.method !== "bill" && x.method !== "deposit").reduce((sum, x) => sum + (convert(x.amount, x.currency) || 0), 0);
       html += `<div class="day"><span>${dayLabel(calc.parseYMD(key))}</span><span class="num">${cash(total)}</span></div>`;
     }
-    const about = [s.bill ? `Paid your ${esc(s.bill.name)} bill` : METHOD_LABEL[s.method], s.installments > 1 ? `${s.installments} payments` : "", s.source === "alert" ? "from an alert" : ""].filter(Boolean).join(", ");
-    html += `<button class="row${s.id === newest ? " is-new" : ""}" data-act="edit-spend" data-id="${esc(s.id)}"><span class="text"><span>${esc(s.name || "Spending")}</span><span class="soft">${about}</span></span><span class="amount num">${cash(s.amount, s.currency)}</span></button>`;
+    const moneyIn = s.method === "deposit" || s.paidWith === "deposit";
+    const about = [moneyIn ? (s.bill ? `Your ${esc(s.bill.name)}, counted once` : "Money in") : s.bill ? `Paid your ${esc(s.bill.name)} bill` : METHOD_LABEL[s.method], s.installments > 1 ? `${s.installments} payments` : "", s.source === "alert" ? "from an alert" : ""].filter(Boolean).join(", ");
+    html += `<button class="row${s.id === newest ? " is-new" : ""}" data-act="edit-spend" data-id="${esc(s.id)}"><span class="text"><span>${esc(s.name || "Spending")}</span><span class="soft">${about}</span></span><span class="amount num">${moneyIn ? "+" : ""}${cash(s.amount, s.currency)}</span></button>`;
   }
   if (list.length < spending.length) html += `<button class="link" style="margin-top:14px" data-act="go-spending">See all spending</button>`;
   return html;
@@ -603,20 +607,20 @@ function renderSettings() {
       ${calc.cardIsSet(budget) ? `<p class="soft">Something you buy today goes on the bill due ${dateLabel(calc.cardDueDate(budget, nowText()))}.</p>` : `<p class="soft">Until you set this, credit card spending comes off your balance straight away.</p>`}
     </form>
     <section class="settings-block" id="alerts"><h2>Card alerts</h2>
-      <p>Your phone can send each card payment alert here, so spending is added without typing. Security codes, declined payments and bank transfers are skipped. Alerts must be in Korean. Banks word them differently, so check one of yours below first.</p>
+      <p>Your phone can send each card payment alert here, so spending is added without typing. Deposits are added to your balance. Security codes, declined payments and transfers out are skipped. Alerts must be in Korean. Banks word them differently, so check one of yours below first.</p>
       ${freshKey ? `<p><strong>Your phone key.</strong> Copy it now. It won't be shown again.</p><p class="key" id="key">Bearer ${esc(freshKey)}</p><div class="actions"><button class="primary" data-act="copy-key">Copy key</button></div>`
         : alertKey ? `<p class="soft">${alertKey.lastUsedAt ? `Last alert received ${new Date(alertKey.lastUsedAt).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}.` : "Key made. No alerts received yet."}</p>` : ""}
       <div class="actions">${freshKey ? "" : `<button class="${alertKey ? "secondary" : "primary"}" data-act="make-key">${alertKey ? "Make a new key" : "Connect a phone"}</button>`}${alertKey ? `<button class="link danger" data-act="drop-key">Disconnect phones</button>` : ""}</div>
       ${alertKey && budgets.length > 1 ? field("Add alerts to", `<select id="alert-budget">${options(budgets.map((b) => [b.id, b.name]), alertKey.budgetId)}</select>`, "You can move a purchase to another budget by tapping it.") : ""}
       <details><summary>Set up Android</summary><ol class="steps">
-        <li>In your bank or card app, turn on app notifications for card payments.</li>
+        <li>In your bank or card app, turn on app notifications for card payments and deposits.</li>
         <li>Install MacroDroid and add a macro.</li>
         <li>For the trigger, choose Notification received, then your bank or card app.</li>
         <li>For the action, choose HTTP request, then POST. Use this address: <span class="key" style="display:block">${esc(address)}</span></li>
         <li>Add a header named <strong>Authorization</strong> and paste your key as its value.</li>
         <li>For the body, choose plain text. Insert the notification title, a space, then the notification text from MacroDroid's list. Some banks put the amount in one and the shop in the other.</li></ol></details>
       <details><summary>Set up iPhone</summary><p class="soft">Needs iOS 27.</p><ol class="steps">
-        <li>In your bank or card app, turn on app notifications for card payments.</li>
+        <li>In your bank or card app, turn on app notifications for card payments and deposits.</li>
         <li>In Shortcuts, make a new shortcut. Under Automation, add the notification trigger.</li>
         <li>For the app, choose your bank or card app. Leave the filters empty.</li>
         <li>Add Get Contents of URL with this address: <span class="key" style="display:block">${esc(address)}</span></li>
@@ -892,19 +896,20 @@ async function removeSpend(id, quiet) {
 }
 function editSpend(id) {
   const item = spending.find((s) => s.id === id);
+  const moneyIn = item.method === "deposit";
   const auto = sorter()({ ...item, category: "" });
   const matched = counted.find((s) => s.id === id)?.bill;
   const autoName = auto && category(budget, "expense", auto).name;
-  openSheet(`<h2>Edit spending</h2>
-    ${field("On what?", `<input name="name" maxlength="80" value="${esc(item.name)}" />`)}
+  openSheet(`<h2>${moneyIn ? "Edit money in" : "Edit spending"}</h2>
+    ${field(moneyIn ? "From" : "On what?", `<input name="name" maxlength="80" value="${esc(item.name)}" />`)}
     <div class="pair">${field("Amount", moneyInput("amount", item.amount))}${field("Currency", currencySelect("currency", item.currency))}</div>
     <div class="grid2">${field("Date", `<input type="date" name="date" value="${item.spentAt.slice(0, 10)}" max="${calc.ymd(today())}" />`)}${field("Time", `<input type="time" name="time" value="${item.spentAt.slice(11, 16)}" />`)}</div>
-    ${field("Category", `<select name="category">${options([["", autoName ? `Automatic (${autoName})` : "Not sorted"], ...categories(budget, "expense").map((c) => [c.id, c.name])], item.category)}</select>`, item.name ? "Your choice is remembered for this shop." : "")}
+    ${moneyIn ? (matched ? field("Count it as", `<select name="method">${options([["bill", `Your ${matched.name}`], ["deposit", "Extra money in"]], "bill")}</select>`, "It's already in your listed income, so it's counted once.") : `<input type="hidden" name="method" value="deposit" />`) : `${field("Category", `<select name="category">${options([["", autoName ? `Automatic (${autoName})` : "Not sorted"], ...categories(budget, "expense").map((c) => [c.id, c.name])], item.category)}</select>`, item.name ? "Your choice is remembered for this shop." : "")}
     ${field("Count it as", `<select name="method">${options(Object.entries(METHOD_LABEL), matched ? "bill" : item.method)}</select>`, matched ? `Matched to your ${esc(matched.name)} bill, so it isn't counted twice. If that's wrong, choose how you paid.` : "Choose “Already in your bills” if this pays a bill you've listed, so it isn't counted twice.")}
-    ${field("Credit card payments", `<select name="installments">${options(Array.from({ length: 24 }, (_, i) => [i + 1, i ? `${i + 1} months` : "All at once"]), item.installments)}</select>`)}
+    ${field("Credit card payments", `<select name="installments">${options(Array.from({ length: 24 }, (_, i) => [i + 1, i ? `${i + 1} months` : "All at once"]), item.installments)}</select>`)}`}
     ${budgets.length > 1 ? field("Budget", `<select name="budget">${options(budgets.map((b) => [b.id, b.name]), budgetId)}</select>`) : ""}
     ${foot("Save", "Delete")}`, (f) => {
-    const next = { ...item, name: f.get("name").trim(), amount: amountOf(f.get("amount")), currency: f.get("currency"), method: f.get("method"), installments: Number(f.get("installments")), category: f.get("category") };
+    const next = { ...item, name: f.get("name").trim(), amount: amountOf(f.get("amount")), currency: f.get("currency"), method: f.get("method"), installments: Number(f.get("installments")) || 1, category: f.get("category") || "" };
     // Leaving a matched purchase alone keeps the match. Changing it means "this isn't a bill".
     if (matched) Object.assign(next, next.method === "bill" ? { method: item.method, billId: item.billId } : { billId: "none" });
     if (!next.amount) return "Enter an amount.";
@@ -1137,6 +1142,9 @@ const actions = {
       });
     }).catch((error) => showError(error.message));
   },
+  "is-income": (id, el) => {
+    updateSpend({ ...spending.find((s) => s.id === id), billId: el.dataset.bill }).catch((error) => showError(error.message));
+  },
   "not-bill": (id) => {
     updateSpend({ ...spending.find((s) => s.id === id), billId: "none" }).catch((error) => showError(error.message));
   },
@@ -1324,12 +1332,12 @@ document.addEventListener("submit", async (e) => {
 function tryAlert(content) {
   const box = $("#alert-result");
   const a = parseAlert(content, nowText(), budget.checkCardDigits);
-  const why = { empty: "Paste an alert first.", security: "Skipped: this has a security code.", declined: "Skipped: this payment was declined.", bank: "Skipped: this is money moving in or out of an account. If you bought something, add it by hand.", notice: "Skipped: this is a notice, not a payment.", "not a payment": "Skipped: this doesn't look like a payment." };
+  const why = { empty: "Paste an alert first.", security: "Skipped: this has a security code.", declined: "Skipped: this payment was declined.", bank: "Skipped: this is money leaving an account, or moving between your own. If you bought something, add it by hand.", notice: "Skipped: this is a notice, not a payment.", "not a payment": "Skipped: this doesn't look like a payment." };
   if (a.type === "ignore") box.innerHTML = `<p>${why[a.reason]}</p>`;
   else if (a.type === "unread") box.innerHTML = `<p>Payday can't find an amount in this. It would wait on your Today screen for you to add by hand.</p>`;
   else if (a.type === "cancel") box.innerHTML = `<p>A cancellation of ${cash(a.amount, a.currency)}. Payday would remove the matching purchase.</p>`;
   else {
-    box.innerHTML = `<div class="sum"><span>Shop</span><span>${esc(a.name)}</span><span>Amount</span><span class="num">${cash(a.amount, a.currency)}</span><span>When</span><span>${dayLabel(calc.parseYMD(a.spentAt))}, ${a.spentAt.slice(11, 16)}</span><span>Paid with</span><span>${METHOD_LABEL[a.method]}${a.installments > 1 ? `, ${a.installments} months` : ""}</span></div><button type="button" class="secondary">Add this spending</button>`;
+    box.innerHTML = `<div class="sum"><span>${a.type === "deposit" ? "From" : "Shop"}</span><span>${esc(a.name)}</span><span>Amount</span><span class="num">${cash(a.amount, a.currency)}</span><span>When</span><span>${dayLabel(calc.parseYMD(a.spentAt))}, ${a.spentAt.slice(11, 16)}</span><span>${a.type === "deposit" ? "Counts as" : "Paid with"}</span><span>${a.type === "deposit" ? "Money in" : METHOD_LABEL[a.method]}${a.installments > 1 ? `, ${a.installments} months` : ""}</span></div><button type="button" class="secondary">${a.type === "deposit" ? "Add this money" : "Add this spending"}</button>`;
     $("button", box).onclick = async () => { if (await addSpend(a)) box.innerHTML = ""; };
   }
 }

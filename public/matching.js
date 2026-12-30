@@ -18,7 +18,15 @@ export function sameName(a, b) {
 
 // billId on a purchase: "" = not decided, "none" = you said it isn't a bill, otherwise the bill's id.
 // Returns the same purchases, with matched ones marked as method "bill", plus the ones to ask about.
-export function matchBills(spending, bills, payday) {
+// Deposits work the same way against your listed income, but the amount alone is enough there:
+// counting your pay twice would make today's number far too high.
+export function matchIncomes(list, incomes) {
+  const deposits = list.filter((s) => s.method === "deposit");
+  const { list: matched, ask } = matchBills(deposits, incomes.map((i) => ({ ...i, dueDate: i.payDate })), null, true);
+  const found = new Map(matched.map((s) => [s.id, s]));
+  return { list: list.map((s) => found.get(s.id) || s), ask };
+}
+export function matchBills(spending, bills, payday, income = false) {
   const taken = new Set(); // one purchase can pay one due date
   const result = new Map();
   const ask = [];
@@ -33,7 +41,7 @@ export function matchBills(spending, bills, payday) {
       .filter((d) => !taken.has(`${bill.id}|${ymd(d)}`) && !(payday && d >= payday))
       .sort((a, b) => Math.abs(daysBetween(spent, a)) - Math.abs(daysBetween(spent, b)))[0];
   };
-  const oldestFirst = [...spending].reverse().filter((s) => s.method !== "bill" && s.billId !== "none" && s.installments <= 1);
+  const oldestFirst = [...spending].reverse().filter((s) => s.method !== "bill" && (s.method === "deposit") === income && s.billId !== "none" && s.installments <= 1);
   for (const item of oldestFirst) { // what you've confirmed goes first
     const bill = item.billId && bills.find((b) => b.id === item.billId);
     const day = bill && nearest(item, bill);
@@ -42,14 +50,14 @@ export function matchBills(spending, bills, payday) {
   for (const item of oldestFirst) {
     if (item.billId || result.has(item.id)) continue;
     const near = bills.filter((b) => b.currency === item.currency && b.amount > 0)
-      .map((bill) => ({ bill, name: sameName(item.name, bill.name), amount: bill.amount === item.amount }))
-      .filter((m) => m.name || (m.amount && item.source === "alert"))
+      .map((bill) => ({ bill, name: sameName(item.name, bill.name), amount: bill.amount === item.amount, close: item.amount > bill.amount * 0.5 && item.amount < bill.amount * 2 }))
+      .filter((m) => (income ? m.close : m.name || (m.amount && item.source === "alert")))
       .map((m) => ({ ...m, day: nearest(item, m.bill) }))
       .filter((m) => m.day);
-    const sure = near.find((m) => m.name && m.amount);
+    const sure = near.find((m) => (m.name || income) && m.amount);
     if (sure) { settle(item, sure.bill, sure.day, true); continue; }
     // A shop with a bill's name but a very different price is more likely an ordinary purchase.
-    const maybe = near.find((m) => m.amount) || near.find((m) => m.name && item.amount > m.bill.amount * 0.5 && item.amount < m.bill.amount * 2);
+    const maybe = near.find((m) => m.amount) || near.find((m) => (m.name || income) && m.close);
     if (maybe) ask.push({ item, bill: maybe.bill });
   }
   return { list: spending.map((s) => result.get(s.id) || s), ask: ask.reverse() };

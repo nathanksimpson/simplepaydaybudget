@@ -25,6 +25,48 @@ const CARD_COMPANY = new RegExp([
   `(?:^|\\s)${BANK}${CARD_NUMBER}`, // 삼성1234승인
 ].join("|"), "gi");
 
+// Money coming in: "입금 62,800원 / 홍길동 → 입출금통장(7393)" or "하나은행 12/30 14:03 입금 50,000원 홍길동 잔액 80,000원".
+// Moving your own savings back isn't new money: the matching move out isn't counted either.
+const OWN_MONEY = /세이프박스|저금통|내\s*계좌|본인\s*계좌|내\s*통장/;
+function readDeposit(raw, nowLocal) {
+  const text = raw.replace(/입출금/g, " "); // "입출금통장" is only the account's name
+  if (!/입금/.test(text) || /출금|취소|예정|요청|안내|광고|이벤트|부탁|해\s*주세요|하세요|실패|대금|납부|수납|상환|대출/.test(text)) return null;
+  if (/승인/.test(text.replace(/가승인/g, "")) || OWN_MONEY.test(text)) return null;
+  // Balances also end in 원, so drop them before looking for the amount.
+  let rest = text.replace(NOT_THE_PURCHASE, " ");
+  const won = rest.match(/([\d,]*\d)\s*원/);
+  const amount = won ? Number(won[1].replaceAll(",", "")) : 0;
+  if (!(amount > 0)) return { type: "unread", reason: "no amount" };
+  rest = rest.replace(won[0], " ");
+  const { date, time, hasTime, left } = readWhen(rest, nowLocal);
+  const sender = left.match(/([^\n→]*)→/);
+  const name = (sender ? sender[1] : left)
+    .replace(new RegExp(`(?:^|\\s)\\[?${BANK}\\]?(?=\\s|,|$)`, "gi"), " ")
+    .replace(/[\d*]+(?:-[\d*]+)+|\(?\*[\d*]+\)?|입금(액|자|자명)?|잔액|계좌|통장/g, " ")
+    .replace(/[|\[\](){}<>:：,]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+  return { type: "deposit", amount, currency: "KRW", spentAt: `${date}T${time}`, hasTime, name: name || "Deposit", method: "deposit", installments: 1, cardDigits: "" };
+}
+
+// Date and time: 12/30 14:03 or 12월 30일 14:03. Alerts have no year, so work it out.
+function readWhen(text, nowLocal) {
+  let left = text;
+  let date = nowLocal.slice(0, 10);
+  let hasDate = false;
+  const md = left.match(/(?:20\d\d[./-])?(\d{1,2})\s*[/.\-월]\s*(\d{1,2})\s*일?(?=\D|$)/);
+  if (md && +md[1] >= 1 && +md[1] <= 12 && +md[2] >= 1 && +md[2] <= 31) {
+    let year = Number(nowLocal.slice(0, 4));
+    // A December alert that arrives in January belongs to last year.
+    if (+md[1] - Number(nowLocal.slice(5, 7)) > 6) year -= 1;
+    date = `${year}-${pad(md[1])}-${pad(md[2])}`;
+    hasDate = true;
+    left = left.replace(md[0], " ");
+  }
+  const hm = left.match(/([01]?\d|2[0-3]):([0-5]\d)(:[0-5]\d)?/);
+  const time = hm ? `${pad(hm[1])}:${hm[2]}:00` : nowLocal.slice(11, 19);
+  if (hm) left = left.replace(hm[0], " ");
+  return { date, time, hasTime: Boolean(hasDate && hm), left };
+}
+
 export function parseAlert(rawText, nowLocal, checkDigits = "") {
   const original = String(rawText ?? "").slice(0, 2000).trim();
   let text = original.replace(/\[?\(?web\s*발신\)?\]?/gi, " ").replace(/\u00a0/g, " ");
@@ -36,7 +78,9 @@ export function parseAlert(rawText, nowLocal, checkDigits = "") {
   // Take the shop out first, so a name like "3.1 카페" or "취소커피" can't be read as a date or a cancellation.
   const kakao = text.match(KAKAO_SHOP);
   if (kakao) text = text.replace(kakao[0], " 체크카드 ");
-  // Money moving in or out of an account (입금/출금) can be a transfer to yourself or a card bill, so it isn't counted.
+  const deposit = readDeposit(text, nowLocal);
+  if (deposit) return deposit;
+  // Money going out of an account (출금/이체) can be a transfer to yourself or a card bill, so it isn't counted.
   if (/입금|출금|이체/.test(text) && !/승인/.test(text.replace(/가승인/g, ""))) return { type: "ignore", reason: "bank" };
   // Bill reminders and ads aren't purchases.
   if (/\(광고\)|결제\s*예정|청구\s*금액|명세서|결제일/.test(text) && !/승인/.test(text)) {
@@ -62,21 +106,8 @@ export function parseAlert(rawText, nowLocal, checkDigits = "") {
   }
   if (!(amount > 0)) return { type: "unread", reason: "no amount" };
 
-  // Date and time: 12/30 14:03 or 12월 30일 14:03. Alerts have no year, so work it out.
-  let date = nowLocal.slice(0, 10);
-  let hasDate = false;
-  const md = text.match(/(?:20\d\d[./-])?(\d{1,2})\s*[/.\-월]\s*(\d{1,2})\s*일?(?=\D|$)/);
-  if (md && +md[1] >= 1 && +md[1] <= 12 && +md[2] >= 1 && +md[2] <= 31) {
-    let year = Number(nowLocal.slice(0, 4));
-    // A December alert that arrives in January belongs to last year.
-    if (+md[1] - Number(nowLocal.slice(5, 7)) > 6) year -= 1;
-    date = `${year}-${pad(md[1])}-${pad(md[2])}`;
-    hasDate = true;
-    text = text.replace(md[0], " ");
-  }
-  const hm = text.match(/([01]?\d|2[0-3]):([0-5]\d)(:[0-5]\d)?/);
-  const time = hm ? `${pad(hm[1])}:${hm[2]}:00` : nowLocal.slice(11, 19);
-  if (hm) text = text.replace(hm[0], " ");
+  const { date, time, hasTime, left } = readWhen(text, nowLocal);
+  text = left;
 
   let installments = 1;
   const months = text.match(/(\d{1,2})\s*개월/);
@@ -107,7 +138,7 @@ export function parseAlert(rawText, nowLocal, checkDigits = "") {
     amount,
     currency,
     spentAt: `${date}T${time}`,
-    hasTime: Boolean(hasDate && hm),
+    hasTime,
     name: name || "Card payment",
     method: looksCheck ? "account" : "credit",
     installments,

@@ -129,8 +129,10 @@ export function calculate(budget, spending, rates, today, endDate = null) {
   // already shows it. If after, take it off the balance now rather than waiting for the due date.
   const paidBefore = new Set();
   const paidSince = new Set();
+  const received = new Map(); // what really arrived, for income your alerts show as paid in
   for (const item of spending) {
-    if (item.paidWith !== "account") continue;
+    if (item.paidWith !== "account" && item.paidWith !== "deposit") continue;
+    if (item.paidWith === "deposit") received.set(`${item.bill.id}|${item.billDay}`, item);
     (!clock || item.spentAt >= clock ? paidSince : paidBefore).add(`${item.bill.id}|${item.billDay}`);
   }
   const alreadyPaid = (id, day) => (paid.has(id) && ymd(day) === ymd(start)) || paidBefore.has(`${id}|${ymd(day)}`);
@@ -146,7 +148,7 @@ export function calculate(budget, spending, rates, today, endDate = null) {
     if (!income.amount) continue; // pay with no amount only says when payday is
     for (const day of occurrences(income.payDate, income.recurring, start, until)) {
       if (alreadyPaid(income.id, day)) continue;
-      events.push({ kind: "income", id: income.id, name: income.name, category: income.category, day, amount: inMain(income.amount, income.currency) });
+      events.push({ kind: "income", id: income.id, name: income.name, category: income.category, day, amount: inMain((received.get(`${income.id}|${ymd(day)}`) || income).amount, income.currency) });
     }
   }
   const bills = cardBills(budget, spending, convert);
@@ -172,6 +174,10 @@ export function calculate(budget, spending, rates, today, endDate = null) {
   let spentToday = 0; // counts against today
   let laterToday = 0; // on the card today, but billed after payday
   for (const item of spending) {
+    if (item.method === "deposit") { // money in: raises the balance, never counts as spending
+      if (!clock || item.spentAt >= clock) fromAccount -= inMain(item.amount, item.currency);
+      continue;
+    }
     const isToday = item.spentAt.slice(0, 10) === todayText;
     const afterClock = !clock || item.spentAt >= clock;
     const takesNow = item.method === "account" || (item.method === "credit" && !cardIsSet(budget));
