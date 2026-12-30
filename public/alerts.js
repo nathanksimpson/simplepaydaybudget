@@ -25,26 +25,40 @@ const CARD_COMPANY = new RegExp([
   `(?:^|\\s)${BANK}${CARD_NUMBER}`, // 삼성1234승인
 ].join("|"), "gi");
 
-// Money coming in: "입금 62,800원 / 홍길동 → 입출금통장(7393)" or "하나은행 12/30 14:03 입금 50,000원 홍길동 잔액 80,000원".
-// Moving your own savings back isn't new money: the matching move out isn't counted either.
-const OWN_MONEY = /세이프박스|저금통|내\s*계좌|본인\s*계좌|내\s*통장/;
-function readDeposit(raw, nowLocal) {
+// Money moving in or out of an account:
+// "입금 62,800원 / 홍길동 → 입출금통장(7393)", "출금 58,900원 / 입출금통장(7393) → 쿠팡",
+// or "하나은행 12/30 14:03 입금 50,000원 홍길동 잔액 80,000원".
+const OWN_MONEY = /세이프박스|저금통|내\s*계좌|본인\s*계좌|내\s*통장/; // your own savings, in either direction
+const NOT_MOVED = /취소|예정|요청|안내|광고|이벤트|부탁|해\s*주세요|하세요|실패|정지/;
+function readTransfer(raw, nowLocal) {
   const text = raw.replace(/입출금/g, " "); // "입출금통장" is only the account's name
-  if (!/입금/.test(text) || /출금|취소|예정|요청|안내|광고|이벤트|부탁|해\s*주세요|하세요|실패|대금|납부|수납|상환|대출/.test(text)) return null;
-  if (/승인/.test(text.replace(/가승인/g, "")) || OWN_MONEY.test(text)) return null;
-  // Balances also end in 원, so drop them before looking for the amount.
-  let rest = text.replace(NOT_THE_PURCHASE, " ");
+  const goesIn = /입금/.test(text);
+  const goesOut = /출금|자동이체|(이체|송금)\s*(완료|했)/.test(text);
+  if (goesIn && /출금/.test(text)) return null; // can't tell which
+  if ((!goesIn && !goesOut) || NOT_MOVED.test(text) || OWN_MONEY.test(text)) return null;
+  if (/승인/.test(text.replace(/가승인/g, ""))) return null;
+  // A card company saying it got your payment isn't income.
+  if (goesIn && /대금|납부|수납|상환|대출/.test(text)) return null;
+  // Card bills are already counted, and check card payments send their own alert.
+  if (!goesIn && /카드|체크/.test(text)) return null;
+  // Balances and fees also end in 원, so drop them before looking for the amount.
+  let rest = text.replace(NOT_THE_PURCHASE, " ").replace(/수수료\s*[:：]?\s*[\d,]+\s*원/g, " ");
   const won = rest.match(/([\d,]*\d)\s*원/);
   const amount = won ? Number(won[1].replaceAll(",", "")) : 0;
   if (!(amount > 0)) return { type: "unread", reason: "no amount" };
   rest = rest.replace(won[0], " ");
   const { date, time, hasTime, left } = readWhen(rest, nowLocal);
-  const sender = left.match(/([^\n→]*)→/);
-  const name = (sender ? sender[1] : left)
+  // The other person or shop is on the far side of the arrow from your account.
+  const [, from, arrow, to] = left.match(/([^\n→←]*)([→←])([^\n]*)/) || [];
+  const other = !arrow ? left : (arrow === "→") === goesIn ? from : to;
+  const name = other
     .replace(new RegExp(`(?:^|\\s)\\[?${BANK}\\]?(?=\\s|,|$)`, "gi"), " ")
-    .replace(/[\d*]+(?:-[\d*]+)+|\(?\*[\d*]+\)?|입금(액|자|자명)?|잔액|계좌|통장/g, " ")
+    .replace(/[\d*]+(?:-[\d*]+)+|\(?\*[\d*]+\)?|입금(액|자|자명)?|출금(액)?|자동이체|(이체|송금)\s*(완료|했\S*)?|잔액|계좌|통장/g, " ")
     .replace(/[|\[\](){}<>:：,]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
-  return { type: "deposit", amount, currency: "KRW", spentAt: `${date}T${time}`, hasTime, name: name || "Deposit", method: "deposit", installments: 1, cardDigits: "" };
+  return {
+    type: goesIn ? "deposit" : "spend", transfer: true, amount, currency: "KRW", spentAt: `${date}T${time}`, hasTime,
+    name: name || (goesIn ? "Deposit" : "Transfer"), method: goesIn ? "deposit" : "account", installments: 1, cardDigits: "",
+  };
 }
 
 // Date and time: 12/30 14:03 or 12월 30일 14:03. Alerts have no year, so work it out.
@@ -78,9 +92,8 @@ export function parseAlert(rawText, nowLocal, checkDigits = "") {
   // Take the shop out first, so a name like "3.1 카페" or "취소커피" can't be read as a date or a cancellation.
   const kakao = text.match(KAKAO_SHOP);
   if (kakao) text = text.replace(kakao[0], " 체크카드 ");
-  const deposit = readDeposit(text, nowLocal);
-  if (deposit) return deposit;
-  // Money going out of an account (출금/이체) can be a transfer to yourself or a card bill, so it isn't counted.
+  const transfer = !kakao && readTransfer(text, nowLocal);
+  if (transfer) return transfer;
   if (/입금|출금|이체/.test(text) && !/승인/.test(text.replace(/가승인/g, ""))) return { type: "ignore", reason: "bank" };
   // Bill reminders and ads aren't purchases.
   if (/\(광고\)|결제\s*예정|청구\s*금액|명세서|결제일/.test(text) && !/승인/.test(text)) {

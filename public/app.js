@@ -440,7 +440,7 @@ async function updateSpend(next) {
   render();
 }
 
-const METHOD_LABEL = { account: "Check card or cash", credit: "Credit card", bill: "Already in your bills" };
+const METHOD_LABEL = { account: "Check card, transfer or cash", credit: "Credit card", bill: "Already in your bills" };
 function spendingHtml(r) {
   const from = calc.ymd(r.lastPayday && calc.daysBetween(r.lastPayday, today()) < 45 ? r.lastPayday : calc.addDays(today(), -30));
   const list = counted.filter((s) => s.spentAt.slice(0, 10) >= from).slice(0, 8);
@@ -607,20 +607,20 @@ function renderSettings() {
       ${calc.cardIsSet(budget) ? `<p class="soft">Something you buy today goes on the bill due ${dateLabel(calc.cardDueDate(budget, nowText()))}.</p>` : `<p class="soft">Until you set this, credit card spending comes off your balance straight away.</p>`}
     </form>
     <section class="settings-block" id="alerts"><h2>Card alerts</h2>
-      <p>Your phone can send each card payment alert here, so spending is added without typing. Deposits are added to your balance. Security codes, declined payments and transfers out are skipped. Alerts must be in Korean. Banks word them differently, so check one of yours below first.</p>
+      <p>Your phone can send each card payment alert here, so spending is added without typing. Deposits and transfers count too. Security codes, declined payments, card bill payments and moves to your own savings are skipped. Alerts must be in Korean. Banks word them differently, so check one of yours below first.</p>
       ${freshKey ? `<p><strong>Your phone key.</strong> Copy it now. It won't be shown again.</p><p class="key" id="key">Bearer ${esc(freshKey)}</p><div class="actions"><button class="primary" data-act="copy-key">Copy key</button></div>`
         : alertKey ? `<p class="soft">${alertKey.lastUsedAt ? `Last alert received ${new Date(alertKey.lastUsedAt).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}.` : "Key made. No alerts received yet."}</p>` : ""}
       <div class="actions">${freshKey ? "" : `<button class="${alertKey ? "secondary" : "primary"}" data-act="make-key">${alertKey ? "Make a new key" : "Connect a phone"}</button>`}${alertKey ? `<button class="link danger" data-act="drop-key">Disconnect phones</button>` : ""}</div>
       ${alertKey && budgets.length > 1 ? field("Add alerts to", `<select id="alert-budget">${options(budgets.map((b) => [b.id, b.name]), alertKey.budgetId)}</select>`, "You can move a purchase to another budget by tapping it.") : ""}
       <details><summary>Set up Android</summary><ol class="steps">
-        <li>In your bank or card app, turn on app notifications for card payments and deposits.</li>
+        <li>In your bank or card app, turn on app notifications for card payments, deposits and transfers.</li>
         <li>Install MacroDroid and add a macro.</li>
         <li>For the trigger, choose Notification received, then your bank or card app.</li>
         <li>For the action, choose HTTP request, then POST. Use this address: <span class="key" style="display:block">${esc(address)}</span></li>
         <li>Add a header named <strong>Authorization</strong> and paste your key as its value.</li>
         <li>For the body, choose plain text. Insert the notification title, a space, then the notification text from MacroDroid's list. Some banks put the amount in one and the shop in the other.</li></ol></details>
       <details><summary>Set up iPhone</summary><p class="soft">Needs iOS 27.</p><ol class="steps">
-        <li>In your bank or card app, turn on app notifications for card payments and deposits.</li>
+        <li>In your bank or card app, turn on app notifications for card payments, deposits and transfers.</li>
         <li>In Shortcuts, make a new shortcut. Under Automation, add the notification trigger.</li>
         <li>For the app, choose your bank or card app. Leave the filters empty.</li>
         <li>Add Get Contents of URL with this address: <span class="key" style="display:block">${esc(address)}</span></li>
@@ -1332,7 +1332,7 @@ document.addEventListener("submit", async (e) => {
 function tryAlert(content) {
   const box = $("#alert-result");
   const a = parseAlert(content, nowText(), budget.checkCardDigits);
-  const why = { empty: "Paste an alert first.", security: "Skipped: this has a security code.", declined: "Skipped: this payment was declined.", bank: "Skipped: this is money leaving an account, or moving between your own. If you bought something, add it by hand.", notice: "Skipped: this is a notice, not a payment.", "not a payment": "Skipped: this doesn't look like a payment." };
+  const why = { empty: "Paste an alert first.", security: "Skipped: this has a security code.", declined: "Skipped: this payment was declined.", bank: "Skipped: this is a card bill, a check card payment that sends its own alert, or a move between your own savings.", notice: "Skipped: this is a notice, not a payment.", "not a payment": "Skipped: this doesn't look like a payment." };
   if (a.type === "ignore") box.innerHTML = `<p>${why[a.reason]}</p>`;
   else if (a.type === "unread") box.innerHTML = `<p>Payday can't find an amount in this. It would wait on your Today screen for you to add by hand.</p>`;
   else if (a.type === "cancel") box.innerHTML = `<p>A cancellation of ${cash(a.amount, a.currency)}. Payday would remove the matching purchase.</p>`;

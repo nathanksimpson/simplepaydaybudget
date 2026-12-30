@@ -53,11 +53,7 @@ test("KakaoBank cancellations", () => {
     assert.deepEqual([a.type, a.amount, a.name], ["cancel", 4600, "카카오T택시"]);
   }
 });
-test("KakaoBank money going out isn't a purchase", () => {
-  for (const t of ["출금 58,900원\n입출금통장(7393) → 쿠팡", "카드 결제 실패 4,300원\n체크카드(1300) | 스타벅스"]) {
-    assert.equal(p(t).type, "ignore", t);
-  }
-});
+test("a failed KakaoBank payment is skipped", () => assert.equal(p("카드 결제 실패 4,300원\n체크카드(1300) | 스타벅스").type, "ignore"));
 test("a KakaoBank alert sent without its title waits for you instead of vanishing", () => assert.equal(p("체크카드(1300) | 스타벅스").type, "unread"));
 test("other card companies' wording (made-up examples)", () => {
   for (const [t, name, method] of [
@@ -92,6 +88,22 @@ test("deposits are money in", () => {
   }
   assert.equal(p("하나은행 01/02 08:41 입금 50,000원 홍길동").spentAt, "2027-01-02T08:41:00");
 });
-test("your own savings, notices and transfers out aren't deposits", () => {
-  for (const t of ["입금 100,000원\n세이프박스 → 입출금통장(7393)", "출금 100,000원\n입출금통장(7393) → 홍길동", "1월 5일까지 50,000원을 입금해 주세요", "입금 예정 금액 50,000원", "하나카드 결제대금 512,000원 입금 완료"]) assert.equal(p(t).type, "ignore", t);
+test("your own savings, notices and card bills aren't deposits", () => {
+  for (const t of ["입금 100,000원\n세이프박스 → 입출금통장(7393)", "1월 5일까지 50,000원을 입금해 주세요", "입금 예정 금액 50,000원", "하나카드 결제대금 512,000원 입금 완료"]) assert.equal(p(t).type, "ignore", t);
+});
+test("transfers out come off your balance", () => {
+  for (const [t, amount, name] of [
+    ["출금 58,900원\n입출금통장(7393) → 쿠팡", 58900, "쿠팡"],
+    ["출금 50,000원\n입출금통장(7393) → 홍길동\n잔액 31,500원", 50000, "홍길동"],
+    ["출금 50,000원 수수료 500원\n입출금통장(7393) → 홍길동", 50000, "홍길동"],
+    ["[Web발신]\n하나은행 01/02 08:41\n123-******-45607\n출금 50,000원\n홍길동\n잔액 812,000원", 50000, "홍길동"],
+    ["자동이체 45,000원 SKT통신요금", 45000, "SKT통신요금"],
+  ]) {
+    const a = p(t);
+    assert.deepEqual([a.type, a.method, a.transfer, a.amount, a.name], ["spend", "account", true, amount, name], t);
+  }
+  assert.equal(p("입금 5,000원\n입출금통장(7393) ← 홍길동").name, "홍길동");
+});
+test("transfers that would count twice are skipped", () => {
+  for (const t of ["출금 512,000원\n입출금통장(7393) → 하나카드", "출금 512,000원\n입출금통장(7393) → 카드대금", "출금 100,000원\n입출금통장(7393) → 세이프박스", "하나은행 출금 4,500원 체크카드 스타벅스 잔액 80,000원", "출금 취소 5,000원 홍길동", "자동이체 예정 45,000원 SKT"]) assert.equal(p(t).type, "ignore", t);
 });

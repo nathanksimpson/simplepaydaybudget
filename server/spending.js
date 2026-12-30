@@ -213,7 +213,7 @@ export async function handleAlert(request, env) {
   if (alert.type === "cancel") {
     // Take off the newest matching purchase from the last 90 days.
     const match = await env.DB.prepare(
-      `SELECT id FROM spending WHERE user_id = ? AND source = 'alert' AND method <> 'deposit' AND amount = ? AND currency = ? AND spent_at >= ?
+      `SELECT id FROM spending WHERE user_id = ? AND source = 'alert' AND method <> 'deposit' AND text_hash NOT LIKE 't:%' AND amount = ? AND currency = ? AND spent_at >= ?
        ORDER BY (name = ?) DESC, (method = ?) DESC, spent_at DESC LIMIT 1`,
     ).bind(userId, alert.amount, alert.currency, shiftSeconds(now, -90 * 86400), alert.name, alert.method).first();
     if (!match) return keepUnread(env, userId, text, now);
@@ -228,9 +228,22 @@ export async function handleAlert(request, env) {
     ).bind(userId, alert.amount, alert.currency, alert.spentAt, alert.type === "deposit" ? 1 : 0).first();
     if (twin) return reply({ result: "duplicate" });
   }
+  // A check card payment can also send an account alert (출금). Same amount within three minutes, one of each kind,
+  // is one payment. Transfers are marked by a "t:" in front of their text hash.
+  if (alert.method === "account") {
+    const pair = await env.DB.prepare(
+      `SELECT id FROM spending WHERE user_id = ? AND source = 'alert' AND method = 'account' AND amount = ? AND currency = ?
+       AND created_at > ? AND (text_hash LIKE 't:%') = ? LIMIT 1`,
+    ).bind(userId, alert.amount, alert.currency, new Date(Date.now() - 180000).toISOString(), alert.transfer ? 0 : 1).first();
+    if (pair) {
+      // Keep the card's shop name. It's clearer than the account's.
+      if (!alert.transfer) await env.DB.prepare("UPDATE spending SET name = ? WHERE id = ?").bind(alert.name, pair.id).run();
+      return reply({ result: "duplicate" });
+    }
+  }
   // With no time in the message, the same text within the same two minutes counts as a repeat.
   const bucket = alert.hasTime ? "" : Math.floor(Date.now() / 120000);
-  const textHash = await hash(`${bucket}|${text.replace(/\s+/g, "")}`);
+  const textHash = (alert.transfer ? "t:" : "") + await hash(`${bucket}|${text.replace(/\s+/g, "")}`);
   const added = await env.DB.prepare(
     `INSERT OR IGNORE INTO spending (id, user_id, name, amount, currency, spent_at, method, installments, budget_id, source, has_time, text_hash, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'alert', ?, ?, ?)`,
