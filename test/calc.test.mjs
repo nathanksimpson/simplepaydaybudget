@@ -1,0 +1,78 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { calculate, calculateNextMonth, cardDueDate, paydays, ymd } from "../public/calc.js";
+const base = (o = {}) => ({ currentBalance: 0, displayCurrency: "KRW", savingsGoalEnabled: false, savingsGoal: 0, scheduleMode: "recurring", manualDate: "", recurrenceType: "monthly", anchorDate: "2026-06-25", interval: 1, incomes: [], expenses: [], previewStartingBalance: 0, previewIncomes: [], previewExpenses: [], previewIncludedExpenseIds: [], previewExcludedExpenseIds: [], previewExpenseOverrides: {}, balanceSetAt: "", balancePaidIds: [], cardPaymentDay: 0, cardClosingDay: 31, cardClosingSameMonth: false, ...o });
+const bill = (id, amount, dueDate, recurring = "monthly") => ({ id, name: id, amount, dueDate, recurring, currency: "KRW", category: "other" });
+const buy = (amount, spentAt, method = "account", o = {}) => ({ id: spentAt + amount, amount, spentAt, method, currency: "KRW", installments: 1, ...o });
+const D = (y, m, d) => new Date(y, m - 1, d);
+const today = D(2026, 12, 30);
+
+test("same answer as the old app when nothing is logged", () => {
+  const r = calculate(base({ currentBalance: 1000000, expenses: [bill("rent", 500000, "2026-01-05"), bill("done", 90000, "2026-01-28")] }), [], null, today);
+  assert.equal(r.days, 26);
+  assert.equal(r.leftover, 500000);
+  assert.equal(r.perDay, 500000 / 26);
+  assert.equal(r.leftToday, r.perDay);
+});
+test("spending today lowers today's number, not the daily share", () => {
+  const b = base({ currentBalance: 260000, balanceSetAt: "2026-12-30T08:00:00" });
+  const r = calculate(b, [buy(4000, "2026-12-30T12:00:00")], null, today);
+  assert.equal(r.perDay, 10000); assert.equal(r.leftToday, 6000); assert.equal(r.balanceNow, 256000);
+});
+test("spending before the balance was typed isn't taken twice", () => {
+  const b = base({ currentBalance: 260000, balanceSetAt: "2026-12-30T13:00:00" });
+  const r = calculate(b, [buy(4000, "2026-12-30T12:00:00")], null, today);
+  assert.equal(r.balanceNow, 260000); assert.equal(r.leftToday, 10000);
+});
+test("a bill that came due since the balance was set still comes off", () => {
+  const b = base({ currentBalance: 360000, balanceSetAt: "2026-12-26T08:00:00", expenses: [bill("phone", 100000, "2026-01-28")] });
+  const r = calculate(b, [], null, today);
+  assert.equal(r.balanceNow, 260000); assert.equal(r.leftover, 260000);
+});
+test("a bill ticked as already paid isn't taken again", () => {
+  const b = base({ currentBalance: 260000, balanceSetAt: "2026-12-30T08:00:00", balancePaidIds: ["phone"], expenses: [bill("phone", 100000, "2026-01-30")] });
+  assert.equal(calculate(b, [], null, today).leftover, 260000);
+});
+test("card bill dates", () => {
+  const prev = base({ cardPaymentDay: 14, cardClosingDay: 31 });
+  assert.equal(ymd(cardDueDate(prev, "2026-12-30T10:00:00")), "2027-01-14");
+  const same = base({ cardPaymentDay: 25, cardClosingDay: 11, cardClosingSameMonth: true });
+  assert.equal(ymd(cardDueDate(same, "2026-12-11T10:00:00")), "2026-12-25");
+  assert.equal(ymd(cardDueDate(same, "2026-12-12T10:00:00")), "2027-01-25");
+});
+test("credit due before payday counts now, once", () => {
+  const b = base({ currentBalance: 260000, balanceSetAt: "2026-12-30T08:00:00", cardPaymentDay: 14 });
+  const r = calculate(b, [buy(4000, "2026-12-30T12:00:00", "credit")], null, today);
+  assert.equal(r.balanceNow, 260000); assert.equal(r.leftover, 256000); assert.equal(r.perDay, 10000); assert.equal(r.leftToday, 6000);
+});
+test("credit due after payday waits for that bill", () => {
+  const b = base({ currentBalance: 260000, balanceSetAt: "2026-12-30T08:00:00", cardPaymentDay: 27, cardClosingDay: 31 });
+  const r = calculate(b, [buy(4000, "2026-12-30T12:00:00", "credit")], null, today);
+  assert.equal(r.leftToday, 10000); assert.equal(r.laterToday, 4000);
+});
+test("installments split across bills", () => {
+  const b = base({ currentBalance: 260000, balanceSetAt: "2026-12-30T08:00:00", cardPaymentDay: 14 });
+  const r = calculate(b, [buy(30000, "2026-12-30T12:00:00", "credit", { installments: 3 })], null, today);
+  assert.deepEqual(r.cardBills.map((c) => [ymd(c.due), c.amount]), [["2027-01-14", 10000], ["2027-02-14", 10000], ["2027-03-14", 10000]]);
+  assert.equal(r.leftToday, 0);
+});
+test("spending marked as a listed bill changes nothing", () => {
+  const b = base({ currentBalance: 260000, balanceSetAt: "2026-12-30T08:00:00" });
+  assert.equal(calculate(b, [buy(4000, "2026-12-30T12:00:00", "bill")], null, today).leftToday, 10000);
+});
+test("payday on the 31st recovers after February", () => {
+  assert.equal(ymd(paydays(base({ anchorDate: "2027-01-31" }), D(2027, 3, 1)).next), "2027-03-31");
+});
+test("asks for a new balance once payday has passed", () => {
+  assert.equal(calculate(base({ balanceSetAt: "2026-12-20T08:00:00" }), [], null, today).balanceIsOld, true);
+  assert.equal(calculate(base({ balanceSetAt: "2026-12-26T08:00:00" }), [], null, today).balanceIsOld, false);
+});
+test("next month", () => {
+  const b = base({ previewIncomes: [{ id: "p", amount: 3100000, payDate: "", recurring: "none", currency: "KRW" }], expenses: [bill("rent", 500000, "2026-01-05"), bill("trip", 10, "2026-01-05", "none")], previewExpenseOverrides: { rent: { amount: 600000 } }, cardPaymentDay: 14 });
+  const r = calculateNextMonth(b, [buy(100000, "2026-12-30T12:00:00", "credit")], null, today);
+  assert.equal(r.left, 2400000); assert.equal(r.days, 31);
+});
+test("spending in the same second as a balance update still counts", () => {
+  const b = base({ currentBalance: 260000, balanceSetAt: "2026-12-30T08:00:00" });
+  assert.equal(calculate(b, [buy(4000, "2026-12-30T08:00:00")], null, today).leftToday, 6000);
+});

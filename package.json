@@ -1,0 +1,11 @@
+{
+  "devDependencies": {
+    "wrangler": "^4.176.2"
+  },
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "test": "node --test \"test/*.test.mjs\""
+  }
+}

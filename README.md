@@ -1,0 +1,18 @@
+# Payday (simple-payday-budget)
+
+Shows how much you can safely spend today. Cloudflare Worker + D1 database.
+
+| File | What it does |
+| --- | --- |
+| `public/app.js` | Screens and clicks |
+| `public/calc.js` | All money and date maths, no screen code |
+| `public/data.js` | Shape of a saved budget, categories, backups, sample data |
+| `public/alerts.js` | Reads Hana payment alerts (used by the page and the server) |
+| `public/sortable.js` | Drag to reorder |
+| `server/index.js` | Accounts and budget saving |
+| `server/spending.js` | Spending log, phone keys, `POST /api/alerts` |
+| `test/` | `npm test` checks the maths and the alert reader |
+
+Run locally: put `SESSION_SECRET="..."` in `.dev.vars`, then `npm run dev`.
+
+New database tables and columns are added automatically on the first request. Nothing existing is changed or removed, so an older version can be put back safely.

@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Payday</title>
+    <meta name="theme-color" content="#1d5a48" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/icon-180.png" />
+    <meta name="apple-mobile-web-app-title" content="Payday" />
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="preload" href="/fonts/archivo.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="/styles.css" />
+    <script>
+      // Runs before the page draws, so dark mode never flashes white.
+      (function () {
+        var choice = "system";
+        try { choice = localStorage.getItem("paydayTheme") || "system"; } catch (e) {}
+        var dark = choice === "dark" || (choice !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+      })();
+    </script>
+  </head>
+  <body>
+    <main id="auth" class="auth" hidden>
+      <div class="auth-pitch">
+        <p class="brand">Payday</p>
+        <h1>Know what you can spend today.</h1>
+        <div class="strip auth-strip" aria-hidden="true" id="auth-strip"></div>
+        <p>Payday takes your balance, sets aside your bills, and shares the rest across the days until you're paid.</p>
+      </div>
+      <div class="auth-panel">
+        <div class="segment" role="group" aria-label="Log in or create an account">
+          <button type="button" data-auth="login" aria-pressed="true">Log in</button>
+          <button type="button" data-auth="register" aria-pressed="false">Create account</button>
+        </div>
+        <form id="auth-form" novalidate>
+          <label class="field"><span>Email</span><input name="email" type="email" autocomplete="username" /></label>
+          <label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" /></label>
+          <label class="check"><input type="checkbox" id="show-password" /> Show password</label>
+          <p class="error" id="auth-error" role="alert" hidden></p>
+          <button class="primary wide" id="auth-submit">Log in</button>
+        </form>
+        <p class="auth-demo">Just looking? <button type="button" class="link" id="try-demo">Try it with sample numbers</button></p>
+      </div>
+    </main>
+
+    <div id="app" hidden>
+      <header class="topbar">
+        <p class="brand">Payday</p>
+        <nav class="nav" aria-label="Main">
+          <button data-screen="today"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V9M9 20V5M14 20v-8M19 20v-5"/></svg>Today</button>
+          <button data-screen="bills"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6"/></svg>Bills</button>
+          <button data-screen="next"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v14H4zM4 10h16M8 3v4M16 3v4M11 13l3 2.5-3 2.5"/></svg>Next month</button>
+          <button data-screen="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>Settings</button>
+        </nav>
+        <p class="save" id="save-status" role="status"></p>
+      </header>
+      <p class="notice" id="demo-note" hidden>These are sample numbers. Nothing you change here is saved. <button class="link" data-act="leave-demo">Log in or create an account</button></p>
+      <p class="notice bad" id="app-error" role="alert" hidden></p>
+
+      <main id="screen-today" class="screen" hidden>
+        <section id="hero" class="hero" aria-live="polite"></section>
+        <form id="quick" class="quick" autocomplete="off">
+          <label class="field quick-amount"><span>Spent</span><input name="amount" data-money inputmode="decimal" enterkeyhint="done" placeholder="0" /></label>
+          <label class="field quick-name"><span>On what? (optional)</span><input name="name" maxlength="80" enterkeyhint="done" placeholder="Lunch" /></label>
+          <div class="segment" role="group" aria-label="Paid with">
+            <button type="button" data-method="account" aria-pressed="true">Check card or cash</button>
+            <button type="button" data-method="credit" aria-pressed="false">Credit card</button>
+          </div>
+          <button class="primary">Add spending</button>
+        </form>
+        <div id="figures" class="figures"></div>
+        <div id="unread"></div>
+        <div class="two">
+          <section><h2>Spending</h2><div id="spending"></div></section>
+          <section><h2>Coming out before payday</h2><div id="upcoming"></div></section>
+        </div>
+      </main>
+      <main id="screen-bills" class="screen" hidden></main>
+      <main id="screen-next" class="screen" hidden></main>
+      <main id="screen-settings" class="screen narrow" hidden></main>
+    </div>
+
+    <dialog id="sheet"></dialog>
+    <div id="toast" class="toast" role="status" hidden></div>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

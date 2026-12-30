@@ -1,0 +1,932 @@
+// Screens and clicks. The maths lives in calc.js and the saved-data rules in data.js.
+import * as calc from "./calc.js";
+import { CURRENCIES, SWATCHES, categories, category, cleanBudget, customKey, newId, orderKey, readBackup, sampleData } from "./data.js";
+import { makeSortable } from "./sortable.js";
+import { parseAlert } from "./alerts.js";
+
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+
+let budget = cleanBudget({});
+let spending = [];
+let unread = [];
+let alertKey = null;
+let freshKey = ""; // shown once, right after it's made
+let rates = null;
+let ratesFailed = false;
+let screen = "today";
+let email = "";
+let demo = null;
+let authMode = "login";
+let method = remembered("paydayMethod") || "account";
+let showAllSpending = false;
+let newest = "";
+
+// ---------- small helpers ----------
+function remembered(key) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+function remember(key, value) {
+  try { localStorage.setItem(key, value); } catch { /* private browsing: fine, it just won't stick */ }
+}
+// Anything a person typed must go through this before it's put in the page, or it could run as code.
+const esc = (v) => String(v ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+const today = () => { const n = new Date(); return new Date(n.getFullYear(), n.getMonth(), n.getDate()); };
+const nowText = () => { const n = new Date(); return `${calc.ymd(n)}T${n.toTimeString().slice(0, 8)}`; };
+const noCents = (currency) => ["KRW", "JPY", "CLP"].includes(currency);
+function cash(value, currency = budget.displayCurrency) {
+  const digits = noCents(currency) ? 0 : 2;
+  const v = noCents(currency) ? Math.round(value) : value;
+  return (v === 0 ? 0 : v).toLocaleString("en-US", { style: "currency", currency, currencyDisplay: "narrowSymbol", minimumFractionDigits: digits, maximumFractionDigits: digits });
+}
+const amountOf = (value) => Math.max(0, Number(String(value ?? "").replace(/[^\d.]/g, "")) || 0);
+const grouped = (n) => (n ? Number(n).toLocaleString("en-US", { maximumFractionDigits: 2 }) : "");
+const dateLabel = (d) => d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+function dayLabel(d) {
+  const gap = calc.daysBetween(today(), d);
+  if (gap === 0) return "Today";
+  if (gap === -1) return "Yesterday";
+  if (gap === 1) return "Tomorrow";
+  return d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
+}
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const REPEATS = [["monthly", "Every month"], ["biweekly", "Every 2 weeks"], ["weekly", "Every week"], ["none", "Just once"]];
+const repeatLabel = (v) => REPEATS.find(([id]) => id === v)?.[1] || "Just once";
+const options = (pairs, selected) => pairs.map(([v, label]) => `<option value="${esc(v)}"${String(v) === String(selected) ? " selected" : ""}>${esc(label)}</option>`).join("");
+const catOptions = (type, selected) => options(categories(budget, type).map((c) => [c.id, c.name]), selected);
+const HANDLE = `<button type="button" class="drag-handle" aria-label="Drag to reorder"><svg viewBox="0 0 16 20" aria-hidden="true"><circle cx="5" cy="4" r="1.7"/><circle cx="11" cy="4" r="1.7"/><circle cx="5" cy="10" r="1.7"/><circle cx="11" cy="10" r="1.7"/><circle cx="5" cy="16" r="1.7"/><circle cx="11" cy="16" r="1.7"/></svg></button>`;
+
+function field(label, control, hint = "") {
+  return `<label class="field"><span>${label}</span>${control}${hint ? `<small>${hint}</small>` : ""}</label>`;
+}
+const moneyInput = (name, value, extra = "") => `<input name="${name}" data-money inputmode="decimal" placeholder="0" value="${grouped(value)}" ${extra} />`;
+const currencySelect = (name, value) => `<select name="${name}" aria-label="Currency">${options(CURRENCIES.map(([c]) => [c, c]), value)}</select>`;
+
+// ---------- talking to the server ----------
+async function api(path, method = "GET", body) {
+  if (demo) return demoApi(path, method, body);
+  const response = await fetch(path, {
+    method,
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw Object.assign(new Error(data.error || "Couldn't reach Payday. Check your connection."), { status: response.status });
+  return data;
+}
+// The sample budget lives only in this tab, so visitors never see each other's changes.
+function demoApi(path, method, body) {
+  if (path === "/api/spending" && method === "POST") return { item: { ...body, id: newId(), source: "typed" }, balanceSetAt: budget.balanceSetAt };
+  if (path === "/api/alert-key") throw new Error("Create an account to connect a phone.");
+  return { ok: true };
+}
+
+let saveTimer = 0;
+let saving = false;
+let dirty = false;
+function save() {
+  render();
+  if (demo) return;
+  dirty = true;
+  status("Saving…");
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(sendSave, 500);
+}
+async function sendSave() {
+  // One save at a time, so an older one can't land last and undo a newer one.
+  if (saving) return;
+  saving = true;
+  dirty = false;
+  try {
+    await api("/api/budget", "PUT", budget);
+    status(dirty ? "Saving…" : "Saved");
+    showError("");
+  } catch (error) {
+    dirty = true;
+    $("#save-status").innerHTML = `Not saved. <button class="link" data-act="retry-save">Try again</button>`;
+    showError(error.message);
+    saving = false;
+    return;
+  }
+  saving = false;
+  if (dirty) sendSave();
+}
+const status = (message) => { $("#save-status").textContent = message; };
+function showError(message) {
+  $("#app-error").hidden = !message;
+  $("#app-error").textContent = message;
+}
+// Leaving the page mid-save: keepalive lets the request finish after the tab closes.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") {
+    if (!dirty || demo) return;
+    clearTimeout(saveTimer);
+    dirty = false;
+    fetch("/api/budget", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(budget), keepalive: true }).catch(() => { dirty = true; });
+  } else if (!$("#app").hidden && !demo && !dirty && !saving && !$("#sheet").open && !isTyping()) {
+    load().catch(() => {}); // pick up card alerts and changes from other devices
+  }
+});
+const isTyping = () => document.activeElement?.matches?.("input, textarea, select");
+
+async function load() {
+  const [b, s] = await Promise.all([api("/api/budget"), api("/api/spending")]);
+  budget = cleanBudget({ ...b, balanceSetAt: s.balanceSetAt || b.balanceSetAt });
+  spending = s.spending;
+  unread = s.unread;
+  alertKey = s.alertKey;
+  render();
+}
+async function loadRates() {
+  try {
+    rates = (await (await fetch("/api/rates")).json()).rates || null;
+    ratesFailed = !rates;
+  } catch {
+    ratesFailed = true;
+  }
+  render();
+}
+
+// ---------- toast ----------
+let toastTimer = 0;
+function toast(message, undo) {
+  const box = $("#toast");
+  box.innerHTML = `<span>${esc(message)}</span>${undo ? `<button class="link">Undo</button>` : ""}`;
+  box.hidden = false;
+  if (undo) $("button", box).onclick = () => { box.hidden = true; undo(); };
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { box.hidden = true; }, undo ? 7000 : 3500);
+}
+
+// ---------- drawing ----------
+// Redrawing replaces the boxes on screen, so remember which one was in use and go back to it.
+function focusKey() {
+  const el = document.activeElement;
+  if (!el || el.closest("#sheet")) return "";
+  if (el.id) return `#${CSS.escape(el.id)}`;
+  if (el.dataset.override) return `[data-override="${CSS.escape(el.dataset.override)}"]`;
+  const form = el.closest("[data-form]");
+  return form && el.name ? `[data-form="${form.dataset.form}"] [name="${el.name}"]` : "";
+}
+function render() {
+  const key = focusKey();
+  draw();
+  if (key && document.activeElement === document.body) $(key)?.focus({ preventScroll: true });
+}
+function draw() {
+  $$("[data-screen]").forEach((b) => (b.dataset.screen === screen ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current")));
+  for (const name of ["today", "bills", "next", "settings"]) $(`#screen-${name}`).hidden = name !== screen;
+  $("#demo-note").hidden = !demo;
+  ({ today: renderToday, bills: renderBills, next: renderNext, settings: renderSettings })[screen]();
+}
+function go(next) {
+  screen = next;
+  render();
+  scrollTo(0, 0);
+}
+
+function strip(result) {
+  const byDay = new Map();
+  let tallest = 1;
+  for (const e of result.upcoming) {
+    const key = calc.ymd(e.day);
+    byDay.set(key, [...(byDay.get(key) || []), e]);
+  }
+  for (const events of byDay.values()) tallest = Math.max(tallest, events.reduce((s, e) => s + e.amount, 0));
+  let html = "";
+  for (let i = 0; i <= result.days; i += 1) {
+    const day = calc.addDays(today(), i);
+    const events = i === result.days ? [] : byDay.get(calc.ymd(day)) || [];
+    const bars = events.map((e) => `<i class="${e.kind}" style="height:${Math.max(6, Math.round((e.amount / tallest) * 66))}%"></i>`).join("");
+    const note = events.map((e) => `${e.name} ${cash(e.amount)}`).join(", ");
+    html += `<span class="stub${i === 0 ? " today" : ""}${i === result.days ? " payday" : ""}" title="${esc(dayLabel(day))}${note ? `: ${esc(note)}` : ""}">${bars}<b></b></span>`;
+  }
+  return `<div class="strip" aria-hidden="true">${html}</div><div class="strip-ends"><span>Today</span><span>Payday, ${dateLabel(result.payday)}</span></div>`;
+}
+
+function renderToday() {
+  const r = calc.calculate(budget, spending, rates, today());
+  const started = Boolean(r.payday);
+  $("#quick").hidden = $("#figures").hidden = !started || r.balanceIsOld;
+  $("#screen-today .two").hidden = !started;
+  $("#hero").innerHTML = heroHtml(r);
+  if (!started) { $("#unread").innerHTML = ""; return; }
+
+  $$("[data-method]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.method === method)));
+  const billsLeft = r.upcoming.filter((e) => e.kind !== "income").reduce((s, e) => s + e.amount, 0);
+  $("#figures").innerHTML = `
+    <div><span class="label">Balance now</span><strong>${cash(r.balanceNow)}</strong><button class="link" data-act="balance">Update balance</button></div>
+    <div><span class="label">Bills before payday</span><strong>${cash(billsLeft)}</strong></div>
+    <div><span class="label">Rest of this week</span><strong>${cash(Math.max(0, r.restOfWeek))}</strong></div>
+    <div><span class="label">A day from tomorrow</span><strong>${cash(Math.max(0, r.fromTomorrow))}</strong></div>`;
+
+  $("#unread").innerHTML = unread.length
+    ? `<section class="section"><h2>Alerts Payday couldn't read</h2>${unread.map((u) => `<div class="row"><span class="text"><span>${esc(u.body)}</span></span><button class="secondary" data-act="unread-add" data-id="${esc(u.id)}">Add</button><button class="link" data-act="unread-drop" data-id="${esc(u.id)}">Dismiss</button></div>`).join("")}</section>`
+    : "";
+  $("#spending").innerHTML = spendingHtml(r);
+  $("#upcoming").innerHTML = upcomingHtml(r);
+}
+
+function heroHtml(r) {
+  if (!r.payday) {
+    const passed = r.lastPayday && budget.scheduleMode === "manual";
+    return `<h1>${passed ? "Payday came. When's the next one?" : "Two things and you're set up"}</h1>
+      <form class="hero-form" data-form="setup">
+        ${field("Next payday", `<input type="date" name="date" required min="${calc.ymd(calc.addDays(today(), 1))}" />`)}
+        ${field("You're paid", `<select name="repeat">${options(REPEATS, budget.scheduleMode === "recurring" ? budget.recurrenceType : "monthly")}</select>`)}
+        ${field(`In your account now (${budget.displayCurrency})`, moneyInput("balance", budget.currentBalance))}
+        <button class="gold">Show what I can spend</button>
+      </form>`;
+  }
+  // A new pay period: yesterday's number means nothing now, so ask for one thing only.
+  if (r.balanceIsOld) {
+    return `<h1>You were paid on ${dateLabel(r.lastPayday)}. What's in your account now?</h1>
+      <form class="hero-form" data-form="new-period">${field(`Balance (${budget.displayCurrency})`, moneyInput("balance", 0, "required"))}<button class="gold">Start this pay period</button></form>`;
+  }
+  const over = r.leftToday < 0;
+  const shown = cash(over ? -r.leftToday : r.leftToday);
+  const parts = [];
+  if (over && r.fromTomorrow > 0) parts.push(`From tomorrow you'd have <strong>${cash(r.fromTomorrow)}</strong> a day.`);
+  else if (over) parts.push(`Your bills and savings add up to <strong>${cash(-r.free)}</strong> more than you have before payday.`);
+  else if (r.spentToday) parts.push(`You've spent <strong>${cash(r.spentToday)}</strong> of today's ${cash(r.perDay)}.`);
+  if (!over) parts.push(`<strong>${cash(r.free)}</strong> has to last ${plural(r.days, "day")}${r.savings ? `, after keeping ${cash(r.savings)} for savings` : ""}.`);
+  if (r.laterToday) parts.push(`${cash(r.laterToday)} on your credit card today goes on a bill after payday.`);
+  if (budget.dailyTargetEnabled && budget.dailyTarget && !over) {
+    const weekly = budget.targetPeriod === "weekly";
+    const have = weekly ? r.restOfWeek : r.perDay;
+    parts.push(have >= budget.dailyTarget ? `That meets your ${weekly ? "weekly" : "daily"} target of ${cash(budget.dailyTarget)}.` : `That's ${cash(budget.dailyTarget - have)} short of your ${weekly ? "weekly" : "daily"} target.`);
+  }
+  if (r.missing.length) parts.push(`${esc(r.missing.join(", "))} amounts aren't counted ${ratesFailed ? "because exchange rates didn't load" : "until exchange rates load"}.`);
+
+  let ask = "";
+  if (!budget.balanceSetAt) {
+    ask = `<div class="hero-check"><span>Is ${cash(budget.currentBalance)} still your account balance?</span><button class="link" data-act="balance-ok">Yes, that's right</button><button class="link" data-act="balance">No, update it</button></div>`;
+  }
+  return `<h1>${over ? "Over for today by" : "You can spend today"}</h1>
+    <div class="hero-number${shown.length > 9 ? " long" : ""}${over ? " over" : ""}">${shown}</div>
+    <p>${parts.join(" ")}</p>${strip(r)}${ask}`;
+}
+
+const METHOD_LABEL = { account: "Check card or cash", credit: "Credit card", bill: "Already in your bills" };
+function spendingHtml(r) {
+  const from = calc.ymd(r.lastPayday && calc.daysBetween(r.lastPayday, today()) < 45 ? r.lastPayday : calc.addDays(today(), -30));
+  const list = showAllSpending ? spending : spending.filter((s) => s.spentAt.slice(0, 10) >= from);
+  if (!list.length) return `<p class="empty">Nothing yet this pay period. Add what you spend above${alertKey ? "" : `, or <button class="link" data-act="go-alerts">have your Hana card alerts added for you</button>`}.</p>`;
+  const convert = calc.makeConvert(rates, budget.displayCurrency);
+  let html = "";
+  let current = "";
+  for (const s of list) {
+    const key = s.spentAt.slice(0, 10);
+    if (key !== current) {
+      current = key;
+      const total = list.filter((x) => x.spentAt.startsWith(key) && x.method !== "bill").reduce((sum, x) => sum + (convert(x.amount, x.currency) || 0), 0);
+      html += `<div class="day"><span>${dayLabel(calc.parseYMD(key))}</span><span class="num">${cash(total)}</span></div>`;
+    }
+    const about = [METHOD_LABEL[s.method], s.installments > 1 ? `${s.installments} payments` : "", s.source === "alert" ? "from an alert" : ""].filter(Boolean).join(", ");
+    html += `<button class="row${s.id === newest ? " is-new" : ""}" data-act="edit-spend" data-id="${esc(s.id)}"><span class="text"><span>${esc(s.name || "Spending")}</span><span class="soft">${about}</span></span><span class="amount num">${cash(s.amount, s.currency)}</span></button>`;
+  }
+  if (!showAllSpending && list.length < spending.length) html += `<button class="link" style="margin-top:14px" data-act="all-spending">Show older spending</button>`;
+  return html;
+}
+function upcomingHtml(r) {
+  if (!r.upcoming.length) return `<p class="empty">No bills before payday. ${budget.expenses.length ? "" : `<button class="link" data-act="add-bill">Add your first bill</button>`}</p>`;
+  return r.upcoming.map((e) => {
+    const cat = e.kind === "card" ? "var(--blue)" : category(budget, e.kind === "income" ? "income" : "expense", e.category).color;
+    return `<div class="row"><span class="dot" style="--cat:${esc(cat)}"></span><span class="when">${dateLabel(e.day)}</span><span class="text"><span>${esc(e.name || "Unnamed")}</span></span><span class="amount num">${e.kind === "income" ? "+" : ""}${cash(e.amount)}</span></div>`;
+  }).join("");
+}
+
+// ---------- bills ----------
+function billRow(item, act) {
+  const type = act === "income" ? "income" : "expense";
+  const dateField = type === "income" ? "payDate" : "dueDate";
+  const next = item.recurring === "none" ? calc.parseYMD(item[dateField]) : calc.nextOccurrence(item[dateField], item.recurring, today());
+  const when = next ? `${repeatLabel(item.recurring)}, ${item.recurring === "none" ? "" : "next "}${dateLabel(next)}` : "No date, so it isn't counted yet";
+  return `<div class="bill-row" data-id="${esc(item.id)}">${HANDLE}<button class="row" data-act="edit-${act}" data-id="${esc(item.id)}"><span class="dot" style="--cat:${esc(category(budget, type, item.category).color)}"></span><span class="text"><span>${esc(item.name || "Unnamed")}</span><span class="soft${next ? "" : " bad-text"}">${when}</span></span><span class="amount num">${cash(item.amount, item.currency)}</span></button></div>`;
+}
+function groupsHtml(items, act) {
+  const groups = [...budget.billGroups, { id: "", name: budget.billGroups.length ? "No group" : "" }];
+  const convert = calc.makeConvert(rates, budget.displayCurrency);
+  return groups.map((g) => {
+    const mine = items.filter((i) => (i.groupId || "") === g.id);
+    if (!g.id && !mine.length && budget.billGroups.length && items.length) return "";
+    const total = mine.reduce((s, i) => s + (convert(i.amount, i.currency) || 0), 0);
+    return `${g.name ? `<div class="group-name"><h3>${esc(g.name)}</h3><span class="soft num">${cash(total)}</span></div>` : ""}<div class="panel"><div class="bill-list" data-group="${esc(g.id)}">${mine.map((i) => billRow(i, act)).join("")}</div></div>`;
+  }).join("");
+}
+function renderBills() {
+  const r = calc.calculate(budget, spending, rates, today());
+  const nextCard = r.cardBills.find((b) => b.due >= today());
+  $("#screen-bills").innerHTML = `
+    <div class="head"><h1>Bills</h1><button class="secondary" data-act="groups">Edit groups</button><button class="primary" data-act="add-bill">Add bill</button></div>
+    ${nextCard ? `<div class="panel"><div class="row"><span class="dot" style="--cat:var(--blue)"></span><span class="text"><span>Credit card bill</span><span class="soft">Due ${dateLabel(nextCard.due)}, added up from ${plural(nextCard.count, "purchase")}</span></span><span class="amount num">${cash(nextCard.amount)}</span></div></div>` : ""}
+    ${budget.expenses.length ? `<div id="bill-groups">${groupsHtml(budget.expenses, "bill")}</div>` : `<p class="empty">Add rent, phone, insurance and anything else that comes out regularly. Payday sets the money aside so today's number is safe to spend.</p>`}
+    <section class="section"><div class="head"><h2>Extra money coming in</h2><button class="secondary" data-act="add-income">Add income</button></div>
+      <p class="soft">Only for money you expect before payday, like a refund or side work. Your salary goes into your balance when you're paid.</p>
+      ${budget.incomes.length ? `<div class="panel" style="margin-top:12px"><div class="bill-list" data-incomes>${budget.incomes.map((i) => billRow(i, "income")).join("")}</div></div>` : ""}</section>`;
+}
+
+// ---------- next month ----------
+function renderNext() {
+  const r = calc.calculateNextMonth(budget, spending, rates, today());
+  const now = calc.calculate(budget, spending, rates, today());
+  const month = r.start.toLocaleDateString("en-GB", { month: "long" });
+  const biggest = Math.max(...r.byCategory.values(), 1);
+  const bars = categories(budget, "expense").filter((c) => r.byCategory.has(c.id))
+    .map((c) => `<span>${esc(c.name)}</span><i style="--cat:${esc(c.color)};width:${(r.byCategory.get(c.id) / biggest) * 100}%"></i><span class="num">${cash(r.byCategory.get(c.id))}</span>`).join("");
+  const groups = [...budget.billGroups, { id: "", name: "No group" }];
+  const checks = groups.map((g) => {
+    const mine = budget.expenses.filter((b) => b.groupId === g.id);
+    if (!mine.length) return "";
+    return `${budget.billGroups.length ? `<div class="day"><span>${esc(g.name)}</span></div>` : ""}${mine.map((b) => {
+      const on = calc.isIncludedNextMonth(budget, b);
+      return `<div class="check-row${on ? "" : " off"}"><label><input type="checkbox" data-check="${esc(b.id)}"${on ? " checked" : ""} /><span class="dot" style="--cat:${esc(category(budget, "expense", b.category).color)}"></span><span class="text">${esc(b.name || "Unnamed")}</span></label><input class="amount-input" data-money data-override="${esc(b.id)}" inputmode="decimal" aria-label="${esc(b.name)} amount in ${month}" value="${grouped(calc.nextMonthAmount(budget, b))}" /></div>`;
+    }).join("")}`;
+  }).join("");
+  const simple = (items, act, type) => (items.length ? items.map((i) => `<button class="row" data-act="${act}" data-id="${esc(i.id)}"><span class="dot" style="--cat:${esc(category(budget, type, i.category).color)}"></span><span class="text"><span>${esc(i.name || "Unnamed")}</span></span><span class="amount num">${cash(i.amount, i.currency)}</span></button>`).join("") : "");
+  $("#screen-next").innerHTML = `
+    <div class="head"><h1>${month}</h1></div>
+    <div class="two" style="padding-top:0">
+      <section>
+        <div class="panel"><div class="sum">
+          <span>Coming in</span><span class="num">${cash(r.income + budget.previewStartingBalance)}</span>
+          <span>Going out</span><span class="num">${cash(r.out)}</span>
+          <span class="total">${r.left < 0 ? "Short by" : "Left over"}</span><span class="total num${r.left < 0 ? " bad-text" : ""}">${cash(Math.abs(r.left))}</span>
+          ${r.left > 0 ? `<span class="soft">Each day for ${r.days} days</span><span class="soft num">${cash(r.perDay)}</span>` : ""}
+        </div></div>
+        ${r.missing.length ? `<p class="notice bad" style="margin:12px 0">${esc(r.missing.join(", "))} amounts aren't counted until exchange rates load.</p>` : ""}
+        <div class="section"><div class="head"><h2>Money in</h2><button class="secondary" data-act="add-next-income">Add pay</button></div>
+          <div class="panel">${simple(budget.previewIncomes, "edit-next-income", "income") || `<p class="empty">Add the pay you expect in ${month}.</p>`}
+          <div class="check-row" style="border:0"><label for="starting">Left from this pay period</label><input id="starting" class="amount-input" data-money data-starting inputmode="decimal" placeholder="0" value="${grouped(budget.previewStartingBalance)}" /></div></div>
+          ${now.payday && now.leftover > 0 ? `<button class="link" style="margin-top:10px" data-act="use-leftover">Use what's left now, ${cash(now.leftover)}</button>` : ""}</div>
+        ${bars ? `<div class="section"><h2>Where it goes</h2><div class="bars">${bars}</div></div>` : ""}
+      </section>
+      <section>
+        <div class="head"><h2>Bills to include</h2></div>
+        <div class="panel" data-checklist>${checks ? `<div class="check-row"><label><input type="checkbox" data-check-all /> <span class="soft">All bills</span></label></div>${checks}` : `<p class="empty">Bills you add will show here.</p>`}
+        ${r.card ? `<div class="row"><span class="dot" style="--cat:var(--blue)"></span><span class="text"><span>Credit card bill so far</span></span><span class="amount num">${cash(r.card)}</span></div>` : ""}</div>
+        ${checks ? `<p class="soft" style="margin-top:8px">Changing an amount here only affects ${month}.</p>` : ""}
+        <div class="section"><div class="head"><h2>Only in ${month}</h2><button class="secondary" data-act="add-next-bill">Add one-off</button></div>
+          <div class="panel">${simple(budget.previewExpenses, "edit-next-bill", "expense") || `<p class="empty">Trips, gifts and other one-offs.</p>`}</div></div>
+      </section>
+    </div>`;
+  syncCheckAll();
+}
+function syncCheckAll() {
+  $$("[data-checklist]").forEach((root) => {
+    const all = $("[data-check-all]", root);
+    if (!all) return;
+    const boxes = $$("[data-check]", root);
+    const on = boxes.filter((b) => b.checked).length;
+    all.checked = on === boxes.length;
+    all.indeterminate = on > 0 && on < boxes.length;
+  });
+}
+// Shift-click ticks or unticks everything between the last box you clicked and this one.
+let lastCheck = null;
+let shiftHeld = false;
+document.addEventListener("click", (e) => { shiftHeld = e.shiftKey; }, true);
+document.addEventListener("mousedown", (e) => { if (e.shiftKey && e.target.closest("[data-checklist]")) e.preventDefault(); });
+function applyChecks(target) {
+  const root = target.closest("[data-checklist]");
+  const boxes = $$("[data-check]", root);
+  if (target.matches("[data-check-all]")) boxes.forEach((b) => { b.checked = target.checked; });
+  else {
+    const from = boxes.findIndex((b) => b.dataset.check === lastCheck);
+    const to = boxes.indexOf(target);
+    if (shiftHeld && from >= 0) for (let i = Math.min(from, to); i <= Math.max(from, to); i += 1) boxes[i].checked = target.checked;
+    lastCheck = target.dataset.check;
+  }
+  syncCheckAll();
+  if (root.closest("#screen-next")) {
+    const included = new Set(budget.previewIncludedExpenseIds);
+    const excluded = new Set(budget.previewExcludedExpenseIds);
+    for (const box of boxes) {
+      const bill = budget.expenses.find((b) => b.id === box.dataset.check);
+      const set = bill.recurring === "monthly" ? excluded : included;
+      if ((bill.recurring === "monthly") === box.checked) set.delete(bill.id);
+      else set.add(bill.id);
+    }
+    budget.previewIncludedExpenseIds = [...included];
+    budget.previewExcludedExpenseIds = [...excluded];
+    const focus = target.dataset.check;
+    save();
+    (focus ? $(`[data-check="${CSS.escape(focus)}"]`) : $("[data-check-all]"))?.focus();
+  }
+}
+
+// ---------- settings ----------
+function renderSettings() {
+  const days = (selected, first) => options([...first, ...Array.from({ length: 30 }, (_, i) => [i + 1, `Day ${i + 1}`]), [31, "Last day"]], selected);
+  const theme = remembered("paydayTheme") || "system";
+  const address = `${location.origin}/api/alerts`;
+  $("#screen-settings").innerHTML = `
+    <div class="head"><h1>Settings</h1></div>
+    <form class="settings-block" data-form="payday"><h2>Payday</h2>
+      <div class="grid2">
+        ${field("Next payday", `<input type="date" name="date" value="${esc(calc.paydays(budget, today()).next ? calc.ymd(calc.paydays(budget, today()).next) : "")}" />`)}
+        ${field("You're paid", `<select name="repeat">${options(REPEATS, budget.scheduleMode === "recurring" ? budget.recurrenceType : "none")}</select>`)}
+      </div>
+      ${budget.scheduleMode === "recurring" && budget.interval > 1 ? `<p class="soft">This repeats every ${budget.interval} times that long.</p>` : ""}
+      ${field("Main currency", `<select name="currency">${options(CURRENCIES, budget.displayCurrency)}</select>`, "Changing this doesn't convert your balance, so check it afterwards.")}
+    </form>
+    <form class="settings-block" data-form="goals"><h2>Goals</h2>
+      <label class="check"><input type="checkbox" name="savingsOn"${budget.savingsGoalEnabled ? " checked" : ""} /> Keep some money back for savings</label>
+      ${budget.savingsGoalEnabled ? field("Amount to have left on payday", moneyInput("savings", budget.savingsGoal)) : ""}
+      <label class="check"><input type="checkbox" name="targetOn"${budget.dailyTargetEnabled ? " checked" : ""} /> Compare with a spending target</label>
+      ${budget.dailyTargetEnabled ? `<div class="grid2">${field("Target", moneyInput("target", budget.dailyTarget))}${field("For each", `<select name="period">${options([["daily", "Day"], ["weekly", "Week"]], budget.targetPeriod)}</select>`)}</div>` : ""}
+    </form>
+    <form class="settings-block" data-form="card"><h2>Credit card</h2>
+      <p class="soft">Credit card spending adds up into your next card bill. Both dates are on your statement.</p>
+      <div class="grid2">
+        ${field("Bill comes out on", `<select name="payDay">${days(budget.cardPaymentDay, [[0, "Not set"]])}</select>`)}
+        ${field("It covers spending up to", `<select name="closeDay">${days(budget.cardClosingDay, [])}</select>`)}
+      </div>
+      ${field("Of which month", `<select name="closeMonth">${options([["prev", "The month before the bill"], ["same", "The same month as the bill"]], budget.cardClosingSameMonth ? "same" : "prev")}</select>`)}
+      ${calc.cardIsSet(budget) ? `<p class="soft">Something you buy today goes on the bill due ${dateLabel(calc.cardDueDate(budget, nowText()))}.</p>` : `<p class="soft">Until you set this, credit card spending comes off your balance straight away.</p>`}
+    </form>
+    <section class="settings-block" id="alerts"><h2>Hana card alerts</h2>
+      <p>Your phone can send each Hana payment alert here, so spending is added without typing. Security codes, declined payments and bank withdrawal alerts are skipped.</p>
+      ${freshKey ? `<p><strong>Your phone key.</strong> Copy it now. It won't be shown again.</p><p class="key" id="key">Bearer ${esc(freshKey)}</p><div class="actions"><button class="primary" data-act="copy-key">Copy key</button></div>`
+        : alertKey ? `<p class="soft">${alertKey.lastUsedAt ? `Last alert received ${new Date(alertKey.lastUsedAt).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}.` : "Key made. No alerts received yet."}</p>` : ""}
+      <div class="actions">${freshKey ? "" : `<button class="${alertKey ? "secondary" : "primary"}" data-act="make-key">${alertKey ? "Make a new key" : "Connect a phone"}</button>`}${alertKey ? `<button class="link danger" data-act="drop-key">Disconnect phones</button>` : ""}</div>
+      <details><summary>Set up Android</summary><ol class="steps">
+        <li>Install MacroDroid and add a macro.</li>
+        <li>For the trigger, choose Notification received, then your Hana card app.</li>
+        <li>For the action, choose HTTP request, then POST. Use this address: <span class="key" style="display:block">${esc(address)}</span></li>
+        <li>Add a header named <strong>Authorization</strong> and paste your key as its value.</li>
+        <li>For the body, choose plain text and insert the notification text from MacroDroid's list.</li></ol></details>
+      <details><summary>Set up iPhone</summary><ol class="steps">
+        <li>Turn on payment text messages with Hana. iPhones can't share app notifications, only texts.</li>
+        <li>In Shortcuts, open Automation, add one and choose Message.</li>
+        <li>Set Message Contains to <strong>하나</strong> and choose Run Immediately.</li>
+        <li>Add Get Contents of URL with this address: <span class="key" style="display:block">${esc(address)}</span></li>
+        <li>Set the method to POST. Add a header named <strong>Authorization</strong> with your key.</li>
+        <li>Set the body to JSON, with one text field named <strong>text</strong> holding Shortcut Input.</li></ol></details>
+      <form data-form="try-alert" style="display:grid;gap:10px">${field("Check an alert", `<textarea name="text" placeholder="Paste a Hana payment alert"></textarea>`, "See how Payday reads it before you set up your phone.")}<div class="actions"><button class="secondary">Read this alert</button></div><div id="alert-result" role="status"></div></form>
+      ${field("Last 4 digits of your check card (optional)", `<input id="digits" inputmode="numeric" maxlength="4" value="${esc(budget.checkCardDigits)}" style="max-width:140px" />`, "Helps when an alert doesn't say 체크.")}
+    </section>
+    <section class="settings-block"><h2>Categories</h2><div class="actions"><button class="secondary" data-act="cats" data-type="expense">Bill categories</button><button class="secondary" data-act="cats" data-type="income">Income categories</button></div></section>
+    <section class="settings-block"><h2>Appearance</h2><div class="segment" role="group" aria-label="Appearance">${[["system", "Match device"], ["light", "Light"], ["dark", "Dark"]].map(([v, l]) => `<button type="button" data-theme-pick="${v}" aria-pressed="${v === theme}">${l}</button>`).join("")}</div></section>
+    <section class="settings-block"><h2>Backup</h2><div class="actions"><button class="secondary" data-act="export">Download backup</button><button class="secondary" data-act="import">Restore a backup</button><button class="link danger" data-act="reset">Clear my budget</button></div></section>
+    <section class="settings-block"><h2>Account</h2><div class="actions"><span>${demo ? "Sample budget" : esc(email)}</span><button class="secondary" data-act="${demo ? "leave-demo" : "logout"}">${demo ? "Leave sample" : "Log out"}</button></div></section>`;
+}
+
+// ---------- sheets (the pop-up forms) ----------
+function openSheet(html, onSubmit) {
+  const sheet = $("#sheet");
+  sheet.innerHTML = `<form class="sheet" novalidate>${html}</form>`;
+  $("form", sheet).onsubmit = (e) => {
+    e.preventDefault();
+    const problem = onSubmit(new FormData(e.target));
+    if (typeof problem === "string") {
+      let box = $(".error", sheet);
+      if (!box) { box = Object.assign(document.createElement("p"), { className: "error" }); box.setAttribute("role", "alert"); $(".sheet-foot", sheet).before(box); }
+      box.textContent = problem;
+    } else sheet.close();
+  };
+  // Browsers focus the first box in a pop-up, which would open a phone's keyboard. Focus the title instead.
+  if (!$("[autofocus]", sheet)) { const title = $("h2", sheet); title.tabIndex = -1; title.autofocus = true; }
+  if (sheet.open) $("[autofocus]", sheet)?.focus();
+  else sheet.showModal();
+}
+const foot = (label, remove = "") => `<div class="sheet-foot">${remove ? `<button type="button" class="link danger" data-sheet="delete">${remove}</button>` : ""}<button type="button" class="secondary" data-sheet="close">Cancel</button><button class="primary">${label}</button></div>`;
+const closeSheet = () => $("#sheet").close();
+$("#sheet").addEventListener("click", (e) => {
+  if (e.target === $("#sheet") || e.target.closest("[data-sheet=close]")) closeSheet();
+});
+const onDelete = (fn) => { const b = $("#sheet [data-sheet=delete]"); if (b) b.onclick = () => { closeSheet(); fn(); }; };
+
+const LISTS = {
+  expenses: { type: "expense", date: "dueDate", noun: "bill", dateLabel: "Due" },
+  incomes: { type: "income", date: "payDate", noun: "income", dateLabel: "Arrives" },
+  previewExpenses: { type: "expense", date: "dueDate", noun: "one-off", dateLabel: "" },
+  previewIncomes: { type: "income", date: "payDate", noun: "pay", dateLabel: "" },
+};
+function editItem(listName, id) {
+  const { type, date, noun, dateLabel: when } = LISTS[listName];
+  const existing = budget[listName].find((i) => i.id === id);
+  if (!existing && budget[listName].length >= 50) return toast("You can have up to 50 here.");
+  const item = existing || { id: newId(), name: "", amount: 0, currency: budget.displayCurrency, recurring: listName === "expenses" ? "monthly" : "none", [date]: "", category: type === "income" ? "paycheck" : "other", ...(type === "expense" ? { groupId: "" } : {}) };
+  openSheet(`<h2>${existing ? "Edit" : "Add"} ${noun}</h2>
+    ${field("Name", `<input name="name" maxlength="80" value="${esc(item.name)}" ${existing ? "" : "autofocus"} />`)}
+    <div class="pair">${field("Amount", moneyInput("amount", item.amount))}${field("Currency", currencySelect("currency", item.currency))}</div>
+    ${when ? `<div class="grid2">${field(when, `<input type="date" name="date" value="${item[date]}" />`)}${field("Repeats", `<select name="recurring">${options(REPEATS, item.recurring)}</select>`)}</div>` : ""}
+    ${field("Category", `<select name="category">${catOptions(type, item.category)}</select>`)}
+    ${type === "expense" && budget.billGroups.length ? field("Group", `<select name="group">${options([["", "No group"], ...budget.billGroups.map((g) => [g.id, g.name])], item.groupId)}</select>`) : ""}
+    ${foot(existing ? "Save" : `Add ${noun}`, existing ? "Delete" : "")}`, (f) => {
+    const amount = amountOf(f.get("amount"));
+    if (!amount) return "Enter an amount.";
+    if (when && !f.get("date")) return "Pick a date, so Payday knows when to count it.";
+    const next = { ...item, name: f.get("name").trim(), amount, currency: f.get("currency"), category: f.get("category") };
+    if (when) { next[date] = f.get("date"); next.recurring = f.get("recurring"); }
+    if (f.has("group")) next.groupId = f.get("group");
+    budget[listName] = existing ? budget[listName].map((i) => (i.id === item.id ? next : i)) : [...budget[listName], next];
+    save();
+  });
+  onDelete(() => {
+    const before = budget[listName];
+    budget[listName] = before.filter((i) => i.id !== item.id);
+    save();
+    toast(`${item.name || "Item"} deleted`, () => { budget[listName] = before; save(); });
+  });
+}
+
+function editBalance() {
+  const r = calc.calculate({ ...budget, balanceSetAt: "", balancePaidIds: [] }, spending, rates, today());
+  // Only bills due today are uncertain: the balance may or may not already have them taken out.
+  const due = r.upcoming.filter((e) => e.kind !== "income" && calc.daysBetween(today(), e.day) === 0);
+  const now = calc.calculate(budget, spending, rates, today()).balanceNow;
+  openSheet(`<h2>What's in your account now?</h2>
+    ${field(`Balance (${budget.displayCurrency})`, moneyInput("balance", Math.max(0, calc.round2(now)), "autofocus"), "Use the number in your bank app. Payday keeps it up to date from here.")}
+    ${due.length ? `<div data-checklist><p>Due today. Tick any that have already come out.</p>${due.length > 1 ? `<div class="check-row"><label><input type="checkbox" data-check-all /> <span class="soft">All of them</span></label></div>` : ""}${due.map((e) => `<div class="check-row"><label><input type="checkbox" data-check="${esc(e.id)}" /> ${esc(e.name)} ${cash(e.amount)}</label></div>`).join("")}</div>` : ""}
+    ${foot("Update balance")}`, (f) => {
+    setBalance(amountOf(f.get("balance")), $$("#sheet [data-check]:checked").map((b) => b.dataset.check));
+  });
+  $("#sheet input").select();
+}
+function setBalance(amount, paidIds = []) {
+  budget.currentBalance = amount;
+  budget.balanceSetAt = nowText();
+  budget.balancePaidIds = paidIds;
+  save();
+}
+
+// ---------- spending ----------
+async function addSpend(data, message) {
+  try {
+    const { item, balanceSetAt } = await api("/api/spending", "POST", { ...data, now: nowText() });
+    spending = [item, ...spending].sort((a, b) => b.spentAt.localeCompare(a.spentAt));
+    if (balanceSetAt) budget.balanceSetAt = balanceSetAt;
+    newest = item.id;
+    showError("");
+    render();
+    toast(message || `Added ${cash(item.amount, item.currency)}`, () => removeSpend(item.id, true));
+    return true;
+  } catch (error) {
+    showError(error.message);
+    return false;
+  }
+}
+async function removeSpend(id, quiet) {
+  const item = spending.find((s) => s.id === id);
+  try {
+    await api(`/api/spending/${id}`, "DELETE");
+    spending = spending.filter((s) => s.id !== id);
+    render();
+    if (!quiet) toast("Spending deleted", () => addSpend(item, "Put back"));
+  } catch (error) {
+    showError(error.message);
+  }
+}
+function editSpend(id) {
+  const item = spending.find((s) => s.id === id);
+  openSheet(`<h2>Edit spending</h2>
+    ${field("On what?", `<input name="name" maxlength="80" value="${esc(item.name)}" />`)}
+    <div class="pair">${field("Amount", moneyInput("amount", item.amount))}${field("Currency", currencySelect("currency", item.currency))}</div>
+    <div class="grid2">${field("Date", `<input type="date" name="date" value="${item.spentAt.slice(0, 10)}" max="${calc.ymd(today())}" />`)}${field("Time", `<input type="time" name="time" value="${item.spentAt.slice(11, 16)}" />`)}</div>
+    ${field("Count it as", `<select name="method">${options(Object.entries(METHOD_LABEL), item.method)}</select>`, "Choose “Already in your bills” if this pays a bill you've listed, so it isn't counted twice.")}
+    ${field("Credit card payments", `<select name="installments">${options(Array.from({ length: 24 }, (_, i) => [i + 1, i ? `${i + 1} months` : "All at once"]), item.installments)}</select>`)}
+    ${foot("Save", "Delete")}`, (f) => {
+    const next = { ...item, name: f.get("name").trim(), amount: amountOf(f.get("amount")), currency: f.get("currency"), method: f.get("method"), installments: Number(f.get("installments")) };
+    if (!next.amount) return "Enter an amount.";
+    if (!f.get("date")) return "Pick a date.";
+    const sameMinute = `${f.get("date")}T${f.get("time") || "12:00"}` === item.spentAt.slice(0, 16);
+    if (!sameMinute) next.spentAt = `${f.get("date")}T${f.get("time") || "12:00"}:00`;
+    api(`/api/spending/${id}`, "PUT", next).then(() => {
+      spending = spending.map((s) => (s.id === id ? next : s)).sort((a, b) => b.spentAt.localeCompare(a.spentAt));
+      render();
+    }).catch((error) => showError(error.message));
+  });
+  onDelete(() => removeSpend(id));
+}
+
+// ---------- groups and categories ----------
+function editGroups() {
+  openSheet(`<h2>Bill groups</h2><p class="soft">Drag to change the order. Deleting a group keeps its bills.</p>
+    <div class="bill-list" style="min-height:0" data-edit-list>${budget.billGroups.map(groupRow).join("")}</div>
+    <button type="button" class="secondary" data-act="group-row">Add group</button>${foot("Save groups")}`, () => {
+    const rows = $$("#sheet .edit-row").map((row) => ({ id: row.dataset.id, name: $("input", row).value.trim().slice(0, 32) })).filter((g) => g.name).slice(0, 20);
+    budget.billGroups = rows;
+    budget.billGroupOrder = rows.map((g) => g.id);
+    const kept = new Set(budget.billGroupOrder);
+    for (const list of [budget.expenses, budget.previewExpenses]) list.forEach((b) => { if (!kept.has(b.groupId)) b.groupId = ""; });
+    save();
+  });
+}
+const groupRow = (g) => `<div class="edit-row" data-id="${esc(g.id)}">${HANDLE}<input value="${esc(g.name)}" maxlength="32" aria-label="Group name" placeholder="Group name" /><button type="button" class="link danger" data-act="drop-row">Delete</button></div>`;
+
+function editCategories(type) {
+  openSheet(`<h2>${type === "income" ? "Income" : "Bill"} categories</h2><p class="soft">Drag to change the order in menus. You can edit the ones you've added.</p>
+    <div data-edit-list>${categories(budget, type).map((c) => `<div class="edit-row" data-id="${esc(c.id)}">${HANDLE}<span class="dot" style="--cat:${esc(c.color)}"></span><span style="flex:1;padding:8px">${esc(c.name)}</span>${c.custom ? `<button type="button" class="link" data-act="edit-cat" data-type="${type}" data-id="${esc(c.id)}">Edit</button>` : ""}</div>`).join("")}</div>
+    <button type="button" class="secondary" data-act="edit-cat" data-type="${type}">Add category</button>
+    <div class="sheet-foot"><button class="primary">Done</button></div>`, () => {});
+}
+function editCategory(type, id) {
+  const key = customKey(type);
+  const existing = budget[key].find((c) => c.id === id);
+  if (!existing && budget[key].length >= 20) return toast("You can add up to 20 categories.");
+  const colour = existing?.color || SWATCHES.find((s) => !budget[key].some((c) => c.color === s)) || SWATCHES[0];
+  const colours = SWATCHES.includes(colour) ? SWATCHES : [colour, ...SWATCHES];
+  openSheet(`<h2>${existing ? "Edit" : "Add"} category</h2>${field("Name", `<input name="name" maxlength="32" value="${esc(existing?.name || "")}" autofocus />`)}
+    <div class="swatches" role="radiogroup" aria-label="Colour">${colours.map((c) => `<label><input type="radio" name="color" value="${c}" aria-label="${c}"${c === colour ? " checked" : ""} /><i style="background:${c}"></i></label>`).join("")}</div>
+    ${foot(existing ? "Save" : "Add category", existing ? "Delete" : "")}`, (f) => {
+    const name = f.get("name").trim();
+    if (!name) return "Enter a name.";
+    const next = { id: existing?.id || `c_${newId().slice(0, 13)}`, name, color: f.get("color") };
+    budget[key] = existing ? budget[key].map((c) => (c.id === id ? next : c)) : [...budget[key], next];
+    save();
+  });
+  onDelete(() => {
+    budget[key] = budget[key].filter((c) => c.id !== id);
+    for (const list of type === "income" ? [budget.incomes, budget.previewIncomes] : [budget.expenses, budget.previewExpenses]) list.forEach((i) => { if (i.category === id) i.category = "other"; });
+    save();
+  });
+}
+
+// ---------- dragging ----------
+makeSortable($("#screen-bills"), {
+  itemSelector: ".bill-row",
+  listSelector: ".bill-list",
+  keyOf: (row) => row.dataset.id,
+  onDrop: ({ list }) => {
+    if (list.hasAttribute("data-incomes")) {
+      const order = $$(".bill-row", list).map((r) => r.dataset.id);
+      budget.incomes.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+    } else {
+      const next = [];
+      $$("#bill-groups .bill-list").forEach((l) => $$(".bill-row", l).forEach((row) => {
+        const bill = budget.expenses.find((b) => b.id === row.dataset.id);
+        if (bill) next.push({ ...bill, groupId: l.dataset.group });
+      }));
+      if (next.length === budget.expenses.length) budget.expenses = next;
+    }
+    save();
+  },
+});
+makeSortable($("#sheet"), {
+  itemSelector: ".edit-row",
+  listSelector: "[data-edit-list]",
+  keyOf: (row) => row.dataset.id,
+  onDrop: ({ list }) => {
+    const type = $("#sheet [data-act=edit-cat]")?.dataset.type;
+    if (!type) return; // groups are saved with their button
+    budget[orderKey(type)] = $$(".edit-row", list).map((r) => r.dataset.id);
+    save();
+  },
+});
+
+// ---------- clicks ----------
+const actions = {
+  "retry-save": () => sendSave(),
+  balance: editBalance,
+  "balance-ok": () => setBalance(budget.currentBalance),
+  "edit-spend": (id) => editSpend(id),
+  "all-spending": () => { showAllSpending = true; render(); },
+  "go-alerts": () => { go("settings"); $("#alerts").scrollIntoView(); },
+  "add-bill": () => editItem("expenses"),
+  "edit-bill": (id) => editItem("expenses", id),
+  "add-income": () => editItem("incomes"),
+  "edit-income": (id) => editItem("incomes", id),
+  "add-next-income": () => editItem("previewIncomes"),
+  "edit-next-income": (id) => editItem("previewIncomes", id),
+  "add-next-bill": () => editItem("previewExpenses"),
+  "edit-next-bill": (id) => editItem("previewExpenses", id),
+  "use-leftover": () => { budget.previewStartingBalance = calc.round2(Math.max(0, calc.calculate(budget, spending, rates, today()).leftover)); save(); },
+  groups: editGroups,
+  "group-row": () => { const l = $("#sheet [data-edit-list]"); l.insertAdjacentHTML("beforeend", groupRow({ id: `g_${newId().slice(0, 13)}`, name: "" })); $("input", l.lastElementChild).focus(); },
+  "drop-row": (id, el) => el.closest(".edit-row").remove(),
+  cats: (id, el) => editCategories(el.dataset.type),
+  "edit-cat": (id, el) => editCategory(el.dataset.type, id),
+  "unread-drop": async (id) => { await api(`/api/unread/${id}`, "DELETE").catch(() => {}); unread = unread.filter((u) => u.id !== id); render(); },
+  "unread-add": (id) => {
+    const alert = unread.find((u) => u.id === id);
+    openSheet(`<h2>Add this spending</h2><p class="soft">${esc(alert.body)}</p>${field("Amount", moneyInput("amount", 0, "autofocus"))}${field("On what?", `<input name="name" maxlength="80" />`)}${field("Count it as", `<select name="method">${options(Object.entries(METHOD_LABEL), method)}</select>`)}${foot("Add spending")}`, (f) => {
+      const amount = amountOf(f.get("amount"));
+      if (!amount) return "Enter an amount.";
+      addSpend({ amount, name: f.get("name"), method: f.get("method"), currency: "KRW", spentAt: alert.receivedAt }).then((ok) => ok && actions["unread-drop"](id));
+    });
+  },
+  "make-key": async () => {
+    if (alertKey && !confirmSheet("make-key", "Make a new key?", "Phones using the old key will stop sending alerts until you update them.", "Make new key")) return;
+    try { freshKey = (await api("/api/alert-key", "POST")).key; alertKey = { createdAt: new Date().toISOString(), lastUsedAt: null }; render(); } catch (error) { toast(error.message); }
+  },
+  "copy-key": async () => {
+    try { await navigator.clipboard.writeText(`Bearer ${freshKey}`); toast("Key copied"); } catch { getSelection().selectAllChildren($("#key")); toast("Selected. Copy it from here."); }
+  },
+  "drop-key": async () => {
+    if (!confirmSheet("drop-key", "Disconnect phones?", "New alerts won't be added. Spending already here stays.", "Disconnect")) return;
+    try { await api("/api/alert-key", "DELETE"); alertKey = null; freshKey = ""; render(); } catch (error) { toast(error.message); }
+  },
+  export: () => {
+    const file = new Blob([JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), data: budget, spending }, null, 2)], { type: "application/json" });
+    const link = Object.assign(document.createElement("a"), { href: URL.createObjectURL(file), download: `payday-backup-${calc.ymd(today())}.json` });
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  },
+  import: () => {
+    openSheet(`<h2>Restore a backup</h2><p class="soft">This replaces your balance, bills and settings. Your spending list stays as it is.</p>${field("Backup file", `<input type="file" name="file" accept=".json,application/json" />`)}${field("Or paste its text", `<textarea name="text"></textarea>`)}${foot("Check backup")}`, (f) => {
+      const read = async () => (f.get("file")?.size ? f.get("file").text() : f.get("text"));
+      read().then((content) => {
+        const next = readBackup(content);
+        openSheet(`<h2>Replace your budget with this?</h2><div class="sum"><span>Balance</span><span class="num">${cash(next.currentBalance, next.displayCurrency)}</span><span>Bills</span><span>${next.expenses.length}</span><span>Income</span><span>${next.incomes.length}</span></div>${foot("Replace my budget")}`, () => {
+          const before = budget;
+          // A backup without a date for its balance starts counting from now.
+          budget = { ...next, balanceSetAt: next.balanceSetAt || nowText() };
+          save();
+          toast("Backup restored", () => { budget = before; save(); });
+        });
+      }).catch((error) => toast(error.message));
+    });
+  },
+  reset: () => {
+    openSheet(`<h2>Clear your budget?</h2><p>This removes your balance, payday, bills and goals from your account. Download a backup first if you might want them again. Your spending list stays.</p>${foot("Clear budget")}`, () => {
+      const before = budget;
+      budget = cleanBudget({ balanceSetAt: nowText() });
+      save();
+      toast("Budget cleared", () => { budget = before; save(); });
+    });
+  },
+  logout: async () => {
+    if (dirty) await sendSave();
+    await api("/api/logout", "POST").catch(() => {});
+    location.reload();
+  },
+  "leave-demo": () => location.reload(),
+};
+// Returns true only on the second pass, after the person has pressed the confirm button.
+let confirmed = "";
+function confirmSheet(action, title, message, label) {
+  if (confirmed === action) { confirmed = ""; return true; }
+  openSheet(`<h2>${title}</h2><p>${message}</p>${foot(label)}`, () => { confirmed = action; setTimeout(actions[action]); });
+  return false;
+}
+
+document.addEventListener("click", (e) => {
+  const target = e.target.closest("[data-act], [data-screen], [data-method], [data-theme-pick], [data-auth]");
+  if (!target) return;
+  const d = target.dataset;
+  if (d.act) actions[d.act](d.id, target);
+  else if (d.screen) go(d.screen);
+  else if (d.method) { method = d.method; remember("paydayMethod", method); $$("[data-method]").forEach((b) => b.setAttribute("aria-pressed", String(b === target))); }
+  else if (d.themePick) { remember("paydayTheme", d.themePick); applyTheme(); render(); }
+  else setAuth(d.auth);
+});
+function applyTheme() {
+  const choice = remembered("paydayTheme") || "system";
+  const dark = choice === "dark" || (choice !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+}
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme);
+
+// Put commas in money boxes as you type, keeping the cursor where it was.
+document.addEventListener("input", (e) => {
+  if (!e.target.matches("[data-money]")) return;
+  const input = e.target;
+  const fromEnd = input.value.length - input.selectionEnd;
+  const [whole, ...rest] = input.value.replace(/[^\d.]/g, "").split(".");
+  input.value = (whole ? BigInt(whole.slice(0, 13)).toLocaleString("en-US") : rest.length ? "0" : "") + (rest.length ? `.${rest.join("").slice(0, 2)}` : "");
+  const at = Math.max(0, input.value.length - fromEnd);
+  input.setSelectionRange(at, at);
+});
+document.addEventListener("change", (e) => {
+  const t = e.target;
+  if (t.matches("[data-check], [data-check-all]")) return applyChecks(t);
+  if (t.dataset.override) {
+    const bill = budget.expenses.find((b) => b.id === t.dataset.override);
+    const amount = amountOf(t.value);
+    if (amount === bill.amount) delete budget.previewExpenseOverrides[bill.id];
+    else budget.previewExpenseOverrides[bill.id] = { amount };
+    return setTimeout(save); // let Tab move to the next box before redrawing
+  }
+  if (t.matches("[data-starting]")) { budget.previewStartingBalance = amountOf(t.value); return setTimeout(save); }
+  if (t.id === "digits") { budget.checkCardDigits = t.value.replace(/\D/g, ""); return setTimeout(save); }
+  const form = t.closest("#screen-settings [data-form]");
+  if (form && settingsForms[form.dataset.form]) { settingsForms[form.dataset.form](new FormData(form)); setTimeout(save); }
+});
+
+function applyPayday(date, repeat) {
+  if (repeat === "none") { budget.scheduleMode = "manual"; budget.manualDate = date; return; }
+  if (budget.recurrenceType !== repeat) budget.interval = 1;
+  budget.scheduleMode = "recurring";
+  budget.recurrenceType = repeat;
+  // Keep the first date if it already leads to this one, so a payday on the 31st stays on the 31st.
+  const next = calc.paydays(budget, today()).next;
+  if (!next || calc.ymd(next) !== date) budget.anchorDate = date;
+}
+const settingsForms = {
+  payday: (f) => { applyPayday(f.get("date"), f.get("repeat")); budget.displayCurrency = f.get("currency"); },
+  goals: (f) => {
+    budget.savingsGoalEnabled = f.has("savingsOn");
+    if (f.has("savings")) budget.savingsGoal = amountOf(f.get("savings"));
+    budget.dailyTargetEnabled = f.has("targetOn");
+    if (f.has("target")) { budget.dailyTarget = amountOf(f.get("target")); budget.targetPeriod = f.get("period"); }
+  },
+  card: (f) => {
+    budget.cardPaymentDay = Number(f.get("payDay"));
+    budget.cardClosingDay = Number(f.get("closeDay"));
+    budget.cardClosingSameMonth = f.get("closeMonth") === "same";
+  },
+};
+
+document.addEventListener("submit", async (e) => {
+  const form = e.target;
+  if (form.closest("#sheet")) return;
+  e.preventDefault();
+  const f = new FormData(form);
+  if (form.id === "quick") {
+    const amount = amountOf(f.get("amount"));
+    if (!amount) return form.amount.focus();
+    const button = $(".primary", form);
+    button.disabled = true;
+    const ok = await addSpend({ amount, name: f.get("name"), method, currency: budget.displayCurrency, installments: 1, spentAt: nowText() });
+    button.disabled = false;
+    if (ok) form.reset();
+  } else if (form.dataset.form === "setup") {
+    const date = f.get("date");
+    if (!date || calc.parseYMD(date) <= today()) { form.date.focus(); return toast("Pick a payday after today."); }
+    applyPayday(date, f.get("repeat"));
+    setBalance(amountOf(f.get("balance")));
+  } else if (form.dataset.form === "new-period") {
+    if (!f.get("balance")) return form.balance.focus();
+    setBalance(amountOf(f.get("balance")));
+  } else if (form.dataset.form === "try-alert") {
+    tryAlert(f.get("text"));
+  } else if (form.id === "auth-form") submitAuth(f);
+});
+
+function tryAlert(content) {
+  const box = $("#alert-result");
+  const a = parseAlert(content, nowText(), budget.checkCardDigits);
+  const why = { empty: "Paste an alert first.", security: "Skipped: this has a security code.", declined: "Skipped: this payment was declined.", bank: "Skipped: bank withdrawal alerts repeat check card payments.", notice: "Skipped: this is a notice, not a payment.", "not a payment": "Skipped: this doesn't look like a payment." };
+  if (a.type === "ignore") box.innerHTML = `<p>${why[a.reason]}</p>`;
+  else if (a.type === "unread") box.innerHTML = `<p>Payday can't find an amount in this. It would wait on your Today screen for you to add by hand.</p>`;
+  else if (a.type === "cancel") box.innerHTML = `<p>A cancellation of ${cash(a.amount, a.currency)}. Payday would remove the matching purchase.</p>`;
+  else {
+    box.innerHTML = `<div class="sum"><span>Shop</span><span>${esc(a.name)}</span><span>Amount</span><span class="num">${cash(a.amount, a.currency)}</span><span>When</span><span>${dayLabel(calc.parseYMD(a.spentAt))}, ${a.spentAt.slice(11, 16)}</span><span>Paid with</span><span>${METHOD_LABEL[a.method]}${a.installments > 1 ? `, ${a.installments} months` : ""}</span></div><button type="button" class="secondary">Add this spending</button>`;
+    $("button", box).onclick = async () => { if (await addSpend(a)) box.innerHTML = ""; };
+  }
+}
+
+// ---------- phone keyboard ----------
+// The keyboard covers the bottom of the page. Measure it, so pop-ups can sit above it.
+function measureKeyboard() {
+  const view = window.visualViewport;
+  const covered = view ? Math.max(0, innerHeight - view.height - view.offsetTop) : 0;
+  document.documentElement.style.setProperty("--keyboard", `${Math.round(covered)}px`);
+}
+window.visualViewport?.addEventListener("resize", measureKeyboard);
+window.visualViewport?.addEventListener("scroll", measureKeyboard);
+
+// ---------- logging in ----------
+function setAuth(mode) {
+  authMode = mode;
+  $$("[data-auth]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.auth === mode)));
+  $("#auth-submit").textContent = mode === "login" ? "Log in" : "Create account";
+  $("#auth-form").password.autocomplete = mode === "login" ? "current-password" : "new-password";
+  authError("");
+}
+function authError(message) { $("#auth-error").hidden = !message; $("#auth-error").textContent = message; }
+async function submitAuth(f) {
+  const button = $("#auth-submit");
+  if (!/^\S+@\S+\.\S+$/.test(f.get("email").trim())) return authError("Enter your email address.");
+  if (f.get("password").length < 8) return authError(authMode === "login" ? "Enter your password. It has at least 8 characters." : "Use at least 8 characters for your password.");
+  button.disabled = true;
+  try {
+    const { user } = await api(authMode === "login" ? "/api/login" : "/api/register", "POST", { email: f.get("email"), password: f.get("password") });
+    $("#auth-form").reset();
+    await enter(user.email);
+  } catch (error) {
+    authError(error.message);
+  }
+  button.disabled = false;
+}
+$("#show-password").onchange = (e) => { $("#auth-form").password.type = e.target.checked ? "text" : "password"; };
+$("#try-demo").onclick = () => {
+  demo = sampleData(today());
+  ({ budget, spending } = demo);
+  $("#auth").hidden = true;
+  $("#app").hidden = false;
+  render();
+  loadRates();
+};
+async function enter(userEmail) {
+  email = userEmail;
+  await load();
+  $("#auth").hidden = true;
+  $("#app").hidden = false;
+  loadRates();
+}
+
+(async function start() {
+  const heights = [0, 24, 0, 0, 70, 0, 14, 0, 0, 40, 0, 0, 20, 0, 0, 0];
+  $("#auth-strip").innerHTML = heights.map((h, i) => `<span class="stub${i === 0 ? " today" : i === 15 ? " payday" : ""}">${h ? `<i style="height:${h}%"></i>` : ""}<b></b></span>`).join("");
+  try {
+    const { user } = await api("/api/me");
+    await enter(user.email);
+  } catch (error) {
+    $("#auth").hidden = false;
+    if (error.status !== 401) authError(error.message);
+  }
+})();
