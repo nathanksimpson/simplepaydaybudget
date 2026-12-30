@@ -1,6 +1,6 @@
 // Screens and clicks. The maths lives in calc.js and the saved-data rules in data.js.
 import * as calc from "./calc.js";
-import { CURRENCIES, SWATCHES, categories, category, cleanBudget, customKey, freshColor, newId, orderKey, readBackup, sampleData } from "./data.js";
+import { CURRENCIES, SWATCHES, categories, category, cleanBudget, customKey, freshColor, newId, payOf, syncPayday, orderKey, readBackup, sampleData } from "./data.js";
 import { makeSortable } from "./sortable.js";
 import { parseAlert } from "./alerts.js";
 import { makeSorter, monthSummary, repeats } from "./sorting.js";
@@ -27,7 +27,6 @@ let people = null; // everyone with an account, only for the owner of the app
 let demo = null;
 let authMode = "login";
 let method = remembered("paydayMethod") || "account";
-let showAllSpending = false;
 let newest = "";
 let month = ""; // the month shown on the Spending screen, like "2026-12"
 const openCategories = new Set();
@@ -115,6 +114,7 @@ let saveTimer = 0;
 let saving = false;
 let dirty = false;
 function save() {
+  syncPayday(budget); // pay may have changed, and payday follows it
   render();
   if (demo) return;
   dirty = true;
@@ -193,7 +193,6 @@ async function openBudget(id) {
   }
   budgetId = id;
   month = "";
-  showAllSpending = false;
   openCategories.clear();
   if (demo) { render(); return true; }
   try {
@@ -305,7 +304,6 @@ function renderToday() {
   const notes = [
     me.notice ? `<div class="ask"><p><strong>${me.notice.kind === "password" ? "Your password was reset" : "Two-step login was turned off"}</strong> by the owner of this app on ${dateLabel(new Date(me.notice.at))}. If you didn't ask for that, change your password and tell them.</p><div class="actions"><button class="secondary" data-act="notice-ok">OK, I know</button></div></div>` : "",
     !demo && !me.hasRecovery && remembered("paydayRecoveryLater") !== email ? `<div class="ask"><p><strong>Save a recovery code.</strong> It's the only way back in if you forget your password.</p><div class="actions"><button class="primary" data-act="recovery">Get my code</button><button class="secondary" data-act="recovery-later">Later</button></div></div>` : "",
-    budget.scheduleMode === "recurring" && !hasPay() && remembered("paydayPayLater") !== budgetId ? `<div class="ask"><p><strong>Add your pay</strong> and Payday starts each new pay period for you, instead of asking for your balance.</p><div class="actions"><button class="primary" data-act="add-income">Add my pay</button><button class="secondary" data-act="pay-later">Not now</button></div></div>` : "",
     undated.length ? `<div class="ask"><p><strong>${undated.length === 1 ? `${esc(undated[0].name || "One bill")} has no date` : `${undated.length} bills have no date`}</strong>, so ${undated.length === 1 ? "it isn't" : "they aren't"} counted and today's number may be too high.</p><div class="actions"><button class="secondary" data-act="${undated.length === 1 ? "edit-bill" : "go-bills"}" data-id="${esc(undated[0].id)}">Add ${undated.length === 1 ? "a date" : "dates"}</button></div></div>` : "",
     ...askBills.slice(0, 3).map(({ item, bill }) => {
       const same = item.amount === bill.amount;
@@ -353,14 +351,15 @@ function heroHtml(r) {
         ${field("Next payday", `<input type="date" name="date" required min="${calc.ymd(calc.addDays(today(), 1))}" />`)}
         ${field("You're paid", `<select name="repeat">${options(REPEATS, budget.scheduleMode === "recurring" ? budget.recurrenceType : "monthly")}</select>`)}
         ${field(`In your account now (${budget.displayCurrency})`, moneyInput("balance", budget.currentBalance))}
-        ${hasPay() ? "" : field("Your usual pay (optional)", moneyInput("pay", 0))}
+        ${payOf(budget)?.amount ? "" : field("Your usual pay (optional)", moneyInput("pay", 0))}
         <button class="gold">Show what I can spend</button>
       </form>`;
   }
   // A new pay period: yesterday's number means nothing now, so ask for one thing only.
   if (r.balanceIsOld) {
     return `<h1>You were paid on ${dateLabel(r.lastPayday)}. What's in your account now?</h1>
-      <form class="hero-form" data-form="new-period">${field(`Balance (${budget.displayCurrency})`, moneyInput("balance", 0, "required"))}<button class="gold">Start this pay period</button></form>`;
+      <form class="hero-form" data-form="new-period">${field(`Balance (${budget.displayCurrency})`, moneyInput("balance", 0, "required"))}<button class="gold">Start this pay period</button></form>
+      ${payOf(budget) && !payOf(budget).amount ? `<p style="margin-top:14px"><button class="link" data-act="edit-income" data-id="${esc(payOf(budget).id)}">Add your pay amount</button> and this will happen by itself next time.</p>` : ""}`;
   }
   const over = r.leftToday < 0;
   const shown = cash(over ? -r.leftToday : r.leftToday);
@@ -441,7 +440,7 @@ async function updateSpend(next) {
 const METHOD_LABEL = { account: "Check card or cash", credit: "Credit card", bill: "Already in your bills" };
 function spendingHtml(r) {
   const from = calc.ymd(r.lastPayday && calc.daysBetween(r.lastPayday, today()) < 45 ? r.lastPayday : calc.addDays(today(), -30));
-  const list = showAllSpending ? counted : counted.filter((s) => s.spentAt.slice(0, 10) >= from);
+  const list = counted.filter((s) => s.spentAt.slice(0, 10) >= from).slice(0, 8);
   if (!list.length) return `<p class="empty">Nothing yet this pay period. Add what you spend above${alertKey ? "" : `, or <button class="link" data-act="go-alerts">have your Hana card alerts added for you</button>`}.</p>`;
   const convert = calc.makeConvert(rates, budget.displayCurrency);
   let html = "";
@@ -450,51 +449,52 @@ function spendingHtml(r) {
     const key = s.spentAt.slice(0, 10);
     if (key !== current) {
       current = key;
-      const total = list.filter((x) => x.spentAt.startsWith(key) && x.method !== "bill").reduce((sum, x) => sum + (convert(x.amount, x.currency) || 0), 0);
+      const total = counted.filter((x) => x.spentAt.startsWith(key) && x.method !== "bill").reduce((sum, x) => sum + (convert(x.amount, x.currency) || 0), 0);
       html += `<div class="day"><span>${dayLabel(calc.parseYMD(key))}</span><span class="num">${cash(total)}</span></div>`;
     }
     const about = [s.bill ? `Paid your ${esc(s.bill.name)} bill` : METHOD_LABEL[s.method], s.installments > 1 ? `${s.installments} payments` : "", s.source === "alert" ? "from an alert" : ""].filter(Boolean).join(", ");
     html += `<button class="row${s.id === newest ? " is-new" : ""}" data-act="edit-spend" data-id="${esc(s.id)}"><span class="text"><span>${esc(s.name || "Spending")}</span><span class="soft">${about}</span></span><span class="amount num">${cash(s.amount, s.currency)}</span></button>`;
   }
-  if (!showAllSpending && list.length < spending.length) html += `<button class="link" style="margin-top:14px" data-act="all-spending">Show older spending</button>`;
+  if (list.length < spending.length) html += `<button class="link" style="margin-top:14px" data-act="go-spending">See all spending</button>`;
   return html;
 }
 function upcomingHtml(r) {
   if (!r.upcoming.length) return `<p class="empty">No bills before payday. ${budget.expenses.length ? "" : `<button class="link" data-act="add-bill">Add your first bill</button>`}</p>`;
   return r.upcoming.map((e) => {
-    const cat = e.kind === "card" ? "var(--blue)" : e.kind === "income" ? "var(--income)" : category(budget, "expense", e.category).color;
+    const cat = e.kind === "card" ? "var(--blue)" : category(budget, e.kind === "income" ? "income" : "expense", e.category).color;
     return `<div class="row"><span class="dot" style="--cat:${esc(cat)}"></span><span class="when">${dateLabel(e.day)}</span><span class="text"><span>${esc(e.name || "Unnamed")}</span></span><span class="amount num">${e.kind === "income" ? "+" : ""}${cash(e.amount)}</span></div>`;
   }).join("");
 }
 
 // ---------- bills ----------
 function billRow(item, act) {
-  const type = act === "income" ? "income" : "expense";
-  const dateField = type === "income" ? "payDate" : "dueDate";
+  const dateField = act === "income" ? "payDate" : "dueDate";
   const next = item.recurring === "none" ? calc.parseYMD(item[dateField]) : calc.nextOccurrence(item[dateField], item.recurring, today());
   const when = next ? `${repeatLabel(item.recurring)}, ${item.recurring === "none" ? "" : "next "}${dateLabel(next)}` : "No date, so it isn't counted yet";
-  return `<div class="bill-row" data-id="${esc(item.id)}">${HANDLE}<button class="row" data-act="edit-${act}" data-id="${esc(item.id)}">${act === "income" ? `<span class="dot" style="--cat:var(--income)"></span>` : ""}<span class="text"><span>${esc(item.name || "Unnamed")}</span><span class="soft${next ? "" : " bad-text"}">${when}</span></span><span class="amount num">${cash(item.amount, item.currency)}</span></button></div>`;
+  return `<div class="bill-row" data-id="${esc(item.id)}">${HANDLE}<button class="row" data-act="edit-${act}" data-id="${esc(item.id)}"><span class="text"><span>${esc(item.name || "Unnamed")}</span><span class="soft${next ? "" : " bad-text"}">${when}</span></span><span class="amount num">${item.amount ? cash(item.amount, item.currency) : "No amount"}</span></button></div>`;
 }
-function groupsHtml(items) {
+// Income and bills work the same way, so they share this: items under their category, with a total.
+function groupsHtml(items, type) {
   const convert = calc.makeConvert(rates, budget.displayCurrency);
-  const known = categories(budget, "expense");
-  const home = (bill) => (known.some((c) => c.id === bill.category) ? bill.category : "other");
+  const known = categories(budget, type);
+  const home = (item) => (known.some((c) => c.id === item.category) ? item.category : "other");
   return known.map((c) => {
-    const mine = items.filter((bill) => home(bill) === c.id);
+    const mine = items.filter((item) => home(item) === c.id);
     if (!mine.length) return "";
-    const total = mine.reduce((sum, bill) => sum + (convert(bill.amount, bill.currency) || 0), 0);
-    return `<div class="group-name" style="--cat:${esc(c.color)}"><h3>${esc(c.name)}</h3><span class="soft num">${cash(total)}</span></div><div class="panel"><div class="bill-list" data-group="${esc(c.id)}">${mine.map((bill) => billRow(bill, "bill")).join("")}</div></div>`;
+    const total = mine.reduce((sum, item) => sum + (convert(item.amount, item.currency) || 0), 0);
+    return `<div class="group-name" style="--cat:${esc(c.color)}"><h3>${esc(c.name)}</h3><span class="soft num">${cash(total)}</span></div><div class="panel"><div class="bill-list" data-type="${type}" data-group="${esc(c.id)}">${mine.map((item) => billRow(item, type === "income" ? "income" : "bill")).join("")}</div></div>`;
   }).join("");
 }
 function renderBills() {
   const r = calc.calculate(budget, counted, rates, today());
   const nextCard = r.cardBills.find((b) => b.due >= today());
   $("#screen-bills").innerHTML = `
-    <div class="head"><h1>Money in</h1><button class="${budget.incomes.length ? "secondary" : "primary"}" data-act="add-income">Add income</button></div>
-    ${budget.incomes.length ? `<div class="panel"><div class="bill-list" data-incomes>${budget.incomes.map((i) => billRow(i, "income")).join("")}</div></div>` : `<p class="soft">Add your salary and anything else that comes in. If it repeats, Payday starts each new pay period for you.</p>`}
-    <div class="head section"><h1>Bills</h1><button class="secondary" data-act="cats" data-type="expense">Edit categories</button><button class="primary" data-act="add-bill">Add bill</button></div>
+    <div class="head"><h1>Income</h1><button class="secondary" data-act="cats" data-type="income">Categories</button><button class="primary" data-act="add-income">Add income</button></div>
+    ${budget.incomes.length ? `<div id="income-groups">${groupsHtml(budget.incomes, "income")}</div>` : `<p class="empty">Add your pay and anything else that comes in. Payday counts the days to your next paycheck.</p>`}
+    ${payOf(budget) && !payOf(budget).amount ? `<p class="soft" style="margin-top:10px">Add an amount to your pay, and each new pay period starts by itself.</p>` : ""}
+    <div class="head section"><h1>Bills</h1><button class="secondary" data-act="cats" data-type="expense">Categories</button><button class="primary" data-act="add-bill">Add bill</button></div>
     ${nextCard ? `<div class="panel"><div class="row"><span class="dot" style="--cat:var(--blue)"></span><span class="text"><span>Credit card bill</span><span class="soft">Due ${dateLabel(nextCard.due)}, added up from ${plural(nextCard.count, "purchase")}</span></span><span class="amount num">${cash(nextCard.amount)}</span></div></div>` : ""}
-    ${budget.expenses.length ? `<div id="bill-groups">${groupsHtml(budget.expenses)}</div>` : `<p class="empty">Add rent, phone, insurance and anything else that comes out regularly. Payday sets the money aside so today's number is safe to spend.</p>`}
+    ${budget.expenses.length ? `<div id="bill-groups">${groupsHtml(budget.expenses, "expense")}</div>` : `<p class="empty">Add rent, phone, insurance and anything else that comes out regularly. Payday sets the money aside so today's number is safe to spend.</p>`}
     `;
 }
 
@@ -508,38 +508,35 @@ function renderNext() {
     .map((c) => `<span>${esc(c.name)}</span><i style="--cat:${esc(c.color)};width:${(r.byCategory.get(c.id) / biggest) * 100}%"></i><span class="num">${cash(r.byCategory.get(c.id))}</span>`).join("");
   const known = categories(budget, "expense");
   const checks = known.map((g) => {
-    const mine = budget.expenses.filter((b) => (known.some((c) => c.id === b.category) ? b.category : "other") === g.id);
+    const mine = budget.expenses.filter((b) => calc.timesNextMonth(b, "dueDate", today()) && (known.some((c) => c.id === b.category) ? b.category : "other") === g.id);
     if (!mine.length) return "";
     return `<div class="day"><span>${esc(g.name)}</span></div>${mine.map((b) => {
       const on = calc.isIncludedNextMonth(budget, b);
       return `<div class="check-row${on ? "" : " off"}"><label><input type="checkbox" data-check="${esc(b.id)}"${on ? " checked" : ""} /><span class="dot" style="--cat:${esc(category(budget, "expense", b.category).color)}"></span><span class="text">${esc(b.name || "Unnamed")}</span></label><input class="amount-input" data-money data-override="${esc(b.id)}" inputmode="decimal" aria-label="${esc(b.name)} amount in ${month}" value="${grouped(calc.nextMonthAmount(budget, b))}" /></div>`;
     }).join("")}`;
   }).join("");
-  const simple = (items, act, type) => (items.length ? items.map((i) => `<button class="row" data-act="${act}" data-id="${esc(i.id)}"><span class="dot" style="--cat:${esc(category(budget, type, i.category).color)}"></span><span class="text"><span>${esc(i.name || "Unnamed")}</span></span><span class="amount num">${cash(i.amount, i.currency)}</span></button>`).join("") : "");
+  const arriving = budget.incomes.map((i) => ({ ...i, times: calc.timesNextMonth(i, "payDate", today()) })).filter((i) => i.times && i.amount);
   $("#screen-next").innerHTML = `
-    <div class="head"><h1>${month}</h1></div>
+    <div class="head"><h1>${month}</h1><button class="secondary" data-act="go-bills">Edit income and bills</button></div>
     <div class="two" style="padding-top:0">
       <section>
         <div class="panel"><div class="sum">
-          <span>Coming in</span><span class="num">${cash(r.income + budget.previewStartingBalance)}</span>
+          <span>Coming in</span><span class="num">${cash(r.income)}</span>
           <span>Going out</span><span class="num">${cash(r.out)}</span>
           <span class="total">${r.left < 0 ? "Short by" : "Left over"}</span><span class="total num${r.left < 0 ? " bad-text" : ""}">${cash(Math.abs(r.left))}</span>
           ${r.left > 0 ? `<span class="soft">Each day for ${r.days} days</span><span class="soft num">${cash(r.perDay)}</span>` : ""}
         </div></div>
         ${r.missing.length ? `<p class="notice bad" style="margin:12px 0">${esc(r.missing.join(", "))} amounts aren't counted until exchange rates load.</p>` : ""}
-        <div class="section"><div class="head"><h2>Money in</h2><button class="secondary" data-act="add-next-income">Add for ${month} only</button></div>
-          <div class="panel">${calc.regularIncome(budget, today()).map((i) => `<button class="row" data-act="edit-income" data-id="${esc(i.id)}"><span class="dot" style="--cat:var(--income)"></span><span class="text"><span>${esc(i.name || "Unnamed")}</span><span class="soft">Repeats${i.times > 1 ? `, ${i.times} times this month` : ""}</span></span><span class="amount num">${cash(i.amount * i.times, i.currency)}</span></button>`).join("")}${simple(budget.previewIncomes, "edit-next-income", "income") || calc.regularIncome(budget, today()).length ? simple(budget.previewIncomes, "edit-next-income", "income") : `<p class="empty">Add the pay you expect in ${month}.</p>`}
-          <div class="check-row" style="border:0"><label for="starting">Left from this pay period</label><input id="starting" class="amount-input" data-money data-starting inputmode="decimal" placeholder="0" value="${grouped(budget.previewStartingBalance)}" /></div></div>
-          ${now.payday && now.leftover > 0 ? `<button class="link" style="margin-top:10px" data-act="use-leftover">Use what's left now, ${cash(now.leftover)}</button>` : ""}</div>
+        <div class="section"><div class="head"><h2>Income</h2></div>
+          <div class="panel">${arriving.map((i) => `<button class="row" data-act="edit-income" data-id="${esc(i.id)}"><span class="dot" style="--cat:${esc(category(budget, "income", i.category).color)}"></span><span class="text"><span>${esc(i.name || "Unnamed")}</span>${i.times > 1 ? `<span class="soft">${i.times} times</span>` : ""}</span><span class="amount num">${cash(i.amount * i.times, i.currency)}</span></button>`).join("") || `<p class="empty">Nothing listed for ${month} yet.</p>`}
+          <div class="check-row" style="border:0"><label><input type="checkbox" data-leftover${budget.previewLeftover ? " checked" : ""} /><span class="text"><span>Start with what you'll have on ${dateLabel(r.start)}</span><span class="soft">About ${cash(r.opening)}, before everyday spending</span></span></label></div></div></div>
         ${bars ? `<div class="section"><h2>Where it goes</h2><div class="bars">${bars}</div></div>` : ""}
       </section>
       <section>
         <div class="head"><h2>Bills to include</h2></div>
         <div class="panel" data-checklist>${checks ? `<div class="check-row"><label><input type="checkbox" data-check-all /> <span class="soft">All bills</span></label></div>${checks}` : `<p class="empty">Bills you add will show here.</p>`}
         ${r.card ? `<div class="row"><span class="dot" style="--cat:var(--blue)"></span><span class="text"><span>Credit card bill so far</span></span><span class="amount num">${cash(r.card)}</span></div>` : ""}</div>
-        ${checks ? `<p class="soft" style="margin-top:8px">Changing an amount here only affects ${month}.</p>` : ""}
-        <div class="section"><div class="head"><h2>Only in ${month}</h2><button class="secondary" data-act="add-next-bill">Add one-off</button></div>
-          <div class="panel">${simple(budget.previewExpenses, "edit-next-bill", "expense") || `<p class="empty">Trips, gifts and other one-offs.</p>`}</div></div>
+        ${checks ? `<p class="soft" style="margin-top:8px">Unticking a bill or changing its amount here only affects ${month}.</p>` : ""}
       </section>
     </div>`;
   syncCheckAll();
@@ -571,15 +568,8 @@ function applyChecks(target) {
   }
   syncCheckAll();
   if (root.closest("#screen-next")) {
-    const included = new Set(budget.previewIncludedExpenseIds);
     const excluded = new Set(budget.previewExcludedExpenseIds);
-    for (const box of boxes) {
-      const bill = budget.expenses.find((b) => b.id === box.dataset.check);
-      const set = bill.recurring === "monthly" ? excluded : included;
-      if ((bill.recurring === "monthly") === box.checked) set.delete(bill.id);
-      else set.add(bill.id);
-    }
-    budget.previewIncludedExpenseIds = [...included];
+    for (const box of boxes) excluded[box.checked ? "delete" : "add"](box.dataset.check);
     budget.previewExcludedExpenseIds = [...excluded];
     const focus = target.dataset.check;
     save();
@@ -594,12 +584,7 @@ function renderSettings() {
   const address = `${location.origin}/api/alerts`;
   $("#screen-settings").innerHTML = `
     <div class="head"><h1>Settings</h1></div>
-    <form class="settings-block" data-form="payday"><h2>Payday</h2>
-      <div class="grid2">
-        ${field("Next payday", `<input type="date" name="date" value="${esc(calc.paydays(budget, today()).next ? calc.ymd(calc.paydays(budget, today()).next) : "")}" />`)}
-        ${field("You're paid", `<select name="repeat">${options(REPEATS, budget.scheduleMode === "recurring" ? budget.recurrenceType : "none")}</select>`)}
-      </div>
-      ${budget.scheduleMode === "recurring" && budget.interval > 1 ? `<p class="soft">This repeats every ${budget.interval} times that long.</p>` : ""}
+    <form class="settings-block" data-form="currency"><h2>Currency</h2>
       ${field("Main currency", `<select name="currency">${options(CURRENCIES, budget.displayCurrency)}</select>`, "Changing this doesn't convert your balance, so check it afterwards.")}
     </form>
     <form class="settings-block" data-form="goals"><h2>Goals</h2>
@@ -639,7 +624,6 @@ function renderSettings() {
       <form data-form="try-alert" style="display:grid;gap:10px">${field("Check an alert", `<textarea name="text" placeholder="Paste a Hana payment alert"></textarea>`, "See how Payday reads it before you set up your phone.")}<div class="actions"><button class="secondary">Read this alert</button></div><div id="alert-result" role="status"></div></form>
       ${field("Last 4 digits of your check card (optional)", `<input id="digits" inputmode="numeric" maxlength="4" value="${esc(budget.checkCardDigits)}" style="max-width:140px" />`, "Helps when an alert doesn't say 체크.")}
     </section>
-    <section class="settings-block"><h2>Categories</h2><p class="soft">One list for your bills and your spending.</p><div class="actions"><button class="secondary" data-act="cats" data-type="expense">Edit categories</button></div></section>
     <section class="settings-block"><h2>Appearance</h2><div class="segment" role="group" aria-label="Appearance">${[["system", "Match device"], ["light", "Light"], ["dark", "Dark"]].map(([v, l]) => `<button type="button" data-theme-pick="${v}" aria-pressed="${v === theme}">${l}</button>`).join("")}</div></section>
     <section class="settings-block"><h2>Backup</h2><div class="actions"><button class="secondary" data-act="export">Download backup</button><button class="secondary" data-act="import">Restore a backup</button><button class="link danger" data-act="reset">Clear my budget</button></div></section>
     ${demo ? "" : securityHtml()}
@@ -825,31 +809,25 @@ $("#sheet").addEventListener("click", (e) => {
 });
 const onDelete = (fn) => { const b = $("#sheet [data-sheet=delete]"); if (b) b.onclick = () => { closeSheet(); fn(); }; };
 
-// A first income is probably your pay, so start its form with your own payday.
-const payRepeat = () => (budget.scheduleMode === "recurring" && budget.interval === 1 ? budget.recurrenceType : "monthly");
-const hasPay = () => budget.incomes.some((i) => i.category === "paycheck" && i.recurring !== "none");
 const LISTS = {
   expenses: { type: "expense", date: "dueDate", noun: "bill", dateLabel: "Due" },
   incomes: { type: "income", date: "payDate", noun: "income", dateLabel: "Arrives" },
-  previewExpenses: { type: "expense", date: "dueDate", noun: "one-off", dateLabel: "" },
-  previewIncomes: { type: "income", date: "payDate", noun: "pay", dateLabel: "" },
 };
 function editItem(listName, id) {
   const { type, date, noun, dateLabel: when } = LISTS[listName];
   const existing = budget[listName].find((i) => i.id === id);
   if (!existing && budget[listName].length >= 50) return toast("You can have up to 50 here.");
-  const item = existing || { id: newId(), name: "", amount: 0, currency: budget.displayCurrency, recurring: listName === "expenses" ? "monthly" : listName === "incomes" ? payRepeat() : "none", [date]: listName === "incomes" && !budget.incomes.length ? calc.ymd(calc.paydays(budget, today()).next || today()) : "", category: type === "income" ? (hasPay() ? "other" : "paycheck") : "other" };
+  const item = existing || { id: newId(), name: "", amount: 0, currency: budget.displayCurrency, recurring: "monthly", [date]: "", category: type === "income" && !payOf(budget) ? "paycheck" : "other" };
   openSheet(`<h2>${existing ? "Edit" : "Add"} ${noun}</h2>
     ${field("Name", `<input name="name" maxlength="80" value="${esc(item.name)}" ${existing ? "" : "autofocus"} />`)}
     <div class="pair">${field("Amount", moneyInput("amount", item.amount))}${field("Currency", currencySelect("currency", item.currency))}</div>
     ${when ? `<div class="grid2">${field(when, `<input type="date" name="date" value="${item[date]}" />`)}${field("Repeats", `<select name="recurring">${options(REPEATS, item.recurring)}</select>`)}</div>` : ""}
-    ${type === "expense" ? field("Category", `<select name="category">${catOptions(type, item.category)}</select>`)
-      : `<label class="check"><input type="checkbox" name="isPay"${item.category === "paycheck" ? " checked" : ""} /> This is my regular pay</label>`}
+    ${field("Category", `<select name="category">${catOptions(type, item.category)}</select>`, type === "income" ? "Payday follows your first Paycheck." : "")}
     ${foot(existing ? "Save" : `Add ${noun}`, existing ? "Delete" : "")}`, (f) => {
     const amount = amountOf(f.get("amount"));
-    if (!amount) return "Enter an amount.";
+    if (!amount && f.get("category") !== "paycheck") return "Enter an amount.";
     if (when && !f.get("date")) return "Pick a date, so Payday knows when to count it.";
-    const next = { ...item, name: f.get("name").trim(), amount, currency: f.get("currency"), category: type === "expense" ? f.get("category") : f.has("isPay") ? "paycheck" : item.category === "paycheck" ? "other" : item.category };
+    const next = { ...item, name: f.get("name").trim(), amount, currency: f.get("currency"), category: f.get("category") };
     if (when) { next[date] = f.get("date"); next.recurring = f.get("recurring"); }
     budget[listName] = existing ? budget[listName].map((i) => (i.id === item.id ? next : i)) : [...budget[listName], next];
     save();
@@ -960,7 +938,7 @@ function addBudget() {
     const name = f.get("name").trim();
     if (!name) return "Give the budget a name.";
     // The balance isn't copied: it's a different pot of money.
-    const copy = f.get("start") ? { ...budget, currentBalance: 0, balanceSetAt: null, balancePaidIds: [], previewStartingBalance: 0 } : null;
+    const copy = f.get("start") ? { ...budget, currentBalance: 0, balanceSetAt: null, balancePaidIds: [], previewLeftover: false } : null;
     return (async () => {
       const { budget: made } = await api("/api/budgets", "POST", { name });
       if (copy) await api(at("/api/budget", made.id), "PUT", copy);
@@ -1033,7 +1011,7 @@ function editButton(id) {
 
 // ---------- categories ----------
 function editCategories(type) {
-  openSheet(`<h2>Categories</h2><p class="soft">Used for your bills and your spending. Drag to change the order. You can rename or delete the ones you've added.</p>
+  openSheet(`<h2>${type === "income" ? "Income categories" : "Categories"}</h2><p class="soft">${type === "income" ? "" : "Used for your bills and your spending. "}Drag to change the order. You can rename or delete the ones you've added.</p>
     <div data-edit-list>${categories(budget, type).map((c) => `<div class="edit-row" data-id="${esc(c.id)}">${HANDLE}<span class="dot" style="--cat:${esc(c.color)}"></span><span style="flex:1;padding:8px">${esc(c.name)}</span>${c.custom ? `<button type="button" class="link" data-act="edit-cat" data-type="${type}" data-id="${esc(c.id)}">Edit</button>` : ""}</div>`).join("")}</div>
     <button type="button" class="secondary" data-act="edit-cat" data-type="${type}">Add category</button>
     <div class="sheet-foot"><button class="primary">Done</button></div>`, () => {});
@@ -1055,9 +1033,9 @@ function editCategory(type, id) {
   });
   onDelete(() => {
     const before = structuredClone(budget);
-    toast(`${existing.name} deleted. Its bills are now in Other`, () => { budget = before; save(); });
+    toast(`${existing.name} deleted. What was in it is now in Other`, () => { budget = before; save(); });
     budget[key] = budget[key].filter((c) => c.id !== id);
-    for (const list of type === "income" ? [budget.incomes, budget.previewIncomes] : [budget.expenses, budget.previewExpenses]) list.forEach((i) => { if (i.category === id) i.category = "other"; });
+    for (const list of [type === "income" ? budget.incomes : budget.expenses]) list.forEach((i) => { if (i.category === id) i.category = "other"; });
     save();
   });
 }
@@ -1068,17 +1046,14 @@ makeSortable($("#screen-bills"), {
   listSelector: ".bill-list",
   keyOf: (row) => row.dataset.id,
   onDrop: ({ list }) => {
-    if (list.hasAttribute("data-incomes")) {
-      const order = $$(".bill-row", list).map((r) => r.dataset.id);
-      budget.incomes.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
-    } else {
-      const next = [];
-      $$("#bill-groups .bill-list").forEach((l) => $$(".bill-row", l).forEach((row) => {
-        const bill = budget.expenses.find((b) => b.id === row.dataset.id);
-        if (bill) next.push({ ...bill, category: l.dataset.group });
-      }));
-      if (next.length === budget.expenses.length) budget.expenses = next;
-    }
+    const key = list.dataset.type === "income" ? "incomes" : "expenses";
+    const next = [];
+    $$(`#screen-bills .bill-list[data-type="${list.dataset.type}"]`).forEach((l) => $$(".bill-row", l).forEach((row) => {
+      const item = budget[key].find((x) => x.id === row.dataset.id);
+      if (item) next.push({ ...item, category: l.dataset.group });
+    }));
+    // An income dropped on a bill category (or the reverse) goes back where it came from.
+    if (next.length === budget[key].length) budget[key] = next;
     save();
   },
 });
@@ -1107,7 +1082,6 @@ const actions = {
     const { newPay } = calc.calculate(budget, counted, rates, today());
     if (newPay) setBalance(calc.round2(Math.max(0, newPay.balance)), newPay.paidIds);
   },
-  "pay-later": () => { remember("paydayPayLater", budgetId); render(); },
   "balance-ok": () => setBalance(budget.currentBalance),
   "edit-spend": (id) => editSpend(id),
   "quick-button": (id, el) => {
@@ -1146,7 +1120,7 @@ const actions = {
       return api("/api/password", "POST", { current: f.get("current"), next: f.get("next") }).then(() => { closeSheet(); toast("Password changed"); loadSecurity(); });
     });
   },
-  "all-spending": () => { showAllSpending = true; render(); },
+  "go-spending": () => go("spending"),
   "go-bills": () => go("bills"),
   "is-bill": (id, el) => {
     const item = spending.find((s) => s.id === id);
@@ -1168,11 +1142,6 @@ const actions = {
   "edit-bill": (id) => editItem("expenses", id),
   "add-income": () => editItem("incomes"),
   "edit-income": (id) => editItem("incomes", id),
-  "add-next-income": () => editItem("previewIncomes"),
-  "edit-next-income": (id) => editItem("previewIncomes", id),
-  "add-next-bill": () => editItem("previewExpenses"),
-  "edit-next-bill": (id) => editItem("previewExpenses", id),
-  "use-leftover": () => { budget.previewStartingBalance = calc.round2(Math.max(0, calc.calculate(budget, counted, rates, today()).leftover)); save(); },
   budgets: chooseBudget,
   "open-budget": async (id) => { closeSheet(); if (await openBudget(id)) scrollTo(0, 0); },
   "add-budget": addBudget,
@@ -1287,7 +1256,7 @@ document.addEventListener("change", (e) => {
     else budget.previewExpenseOverrides[bill.id] = { amount };
     return setTimeout(save); // let Tab move to the next box before redrawing
   }
-  if (t.matches("[data-starting]")) { budget.previewStartingBalance = amountOf(t.value); return setTimeout(save); }
+  if (t.matches("[data-leftover]")) { budget.previewLeftover = t.checked; return save(); }
   if (t.id === "alert-budget") {
     const before = alertKey.budgetId;
     alertKey.budgetId = t.value;
@@ -1299,17 +1268,16 @@ document.addEventListener("change", (e) => {
   if (form && settingsForms[form.dataset.form]) { settingsForms[form.dataset.form](new FormData(form)); setTimeout(save); }
 });
 
-function applyPayday(date, repeat) {
-  if (repeat === "none") { budget.scheduleMode = "manual"; budget.manualDate = date; return; }
-  if (budget.recurrenceType !== repeat) budget.interval = 1;
-  budget.scheduleMode = "recurring";
-  budget.recurrenceType = repeat;
-  // Keep the first date if it already leads to this one, so a payday on the 31st stays on the 31st.
-  const next = calc.paydays(budget, today()).next;
-  if (!next || calc.ymd(next) !== date) budget.anchorDate = date;
+// First-time setup, and "when's the next payday?" for pay that doesn't repeat.
+function setPay(date, repeat, amount) {
+  const old = payOf(budget);
+  const pay = { ...(old || { id: newId(), name: "Pay", amount: 0, currency: budget.displayCurrency, category: "paycheck" }), payDate: date, recurring: repeat };
+  if (amount) pay.amount = amount;
+  budget.incomes = old ? budget.incomes.map((i) => (i === old ? pay : i)) : [pay, ...budget.incomes];
+  budget.interval = 1;
 }
 const settingsForms = {
-  payday: (f) => { applyPayday(f.get("date"), f.get("repeat")); budget.displayCurrency = f.get("currency"); },
+  currency: (f) => { budget.displayCurrency = f.get("currency"); },
   goals: (f) => {
     budget.savingsGoalEnabled = f.has("savingsOn");
     if (f.has("savings")) budget.savingsGoal = amountOf(f.get("savings"));
@@ -1340,9 +1308,7 @@ document.addEventListener("submit", async (e) => {
   } else if (form.dataset.form === "setup") {
     const date = f.get("date");
     if (!date || calc.parseYMD(date) <= today()) { form.date.focus(); return toast("Pick a payday after today."); }
-    applyPayday(date, f.get("repeat"));
-    const pay = amountOf(f.get("pay"));
-    if (pay) budget.incomes = [...budget.incomes, { id: newId(), name: "Pay", amount: pay, payDate: date, recurring: f.get("repeat"), currency: budget.displayCurrency, category: "paycheck" }];
+    setPay(date, f.get("repeat"), amountOf(f.get("pay")));
     setBalance(amountOf(f.get("balance")));
   } else if (form.dataset.form === "new-period") {
     if (!f.get("balance")) return form.balance.focus();

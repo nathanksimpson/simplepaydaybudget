@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { calculate, calculateNextMonth, cardDueDate, paydays, ymd } from "../public/calc.js";
-const base = (o = {}) => ({ currentBalance: 0, displayCurrency: "KRW", savingsGoalEnabled: false, savingsGoal: 0, scheduleMode: "recurring", manualDate: "", recurrenceType: "monthly", anchorDate: "2026-06-25", interval: 1, incomes: [], expenses: [], previewStartingBalance: 0, previewIncomes: [], previewExpenses: [], previewIncludedExpenseIds: [], previewExcludedExpenseIds: [], previewExpenseOverrides: {}, balanceSetAt: "", balancePaidIds: [], cardPaymentDay: 0, cardClosingDay: 31, cardClosingSameMonth: false, ...o });
+const base = (o = {}) => ({ currentBalance: 0, displayCurrency: "KRW", savingsGoalEnabled: false, savingsGoal: 0, scheduleMode: "recurring", manualDate: "", recurrenceType: "monthly", anchorDate: "2026-06-25", interval: 1, incomes: [], expenses: [], previewLeftover: false, previewExcludedExpenseIds: [], previewExpenseOverrides: {}, balanceSetAt: "", balancePaidIds: [], cardPaymentDay: 0, cardClosingDay: 31, cardClosingSameMonth: false, ...o });
 const bill = (id, amount, dueDate, recurring = "monthly") => ({ id, name: id, amount, dueDate, recurring, currency: "KRW", category: "other" });
 const buy = (amount, spentAt, method = "account", o = {}) => ({ id: spentAt + amount, amount, spentAt, method, currency: "KRW", installments: 1, ...o });
 const D = (y, m, d) => new Date(y, m - 1, d);
@@ -67,10 +67,13 @@ test("asks for a new balance once payday has passed", () => {
   assert.equal(calculate(base({ balanceSetAt: "2026-12-20T08:00:00" }), [], null, today).balanceIsOld, true);
   assert.equal(calculate(base({ balanceSetAt: "2026-12-26T08:00:00" }), [], null, today).balanceIsOld, false);
 });
-test("next month", () => {
-  const b = base({ previewIncomes: [{ id: "p", amount: 3100000, payDate: "", recurring: "none", currency: "KRW" }], expenses: [bill("rent", 500000, "2026-01-05"), bill("trip", 10, "2026-01-05", "none")], previewExpenseOverrides: { rent: { amount: 600000 } }, cardPaymentDay: 14 });
+test("next month reads the same income and bills", () => {
+  const b = base({ currentBalance: 260000, incomes: [{ id: "p", amount: 3100000, payDate: "2026-01-25", recurring: "monthly", currency: "KRW" }, { id: "q", amount: 50000, payDate: "2027-01-08", recurring: "none", currency: "KRW" }, { id: "r", amount: 7, payDate: "2027-02-08", recurring: "none", currency: "KRW" }],
+    expenses: [bill("rent", 500000, "2026-01-05"), bill("today", 60000, "2026-12-30", "none"), bill("trip", 100, "2027-01-20", "none"), bill("later", 9, "2027-02-20", "none"), bill("skip", 80, "2026-01-07")], previewExpenseOverrides: { rent: { amount: 600000 } }, previewExcludedExpenseIds: ["skip"], cardPaymentDay: 14 });
   const r = calculateNextMonth(b, [buy(100000, "2026-12-30T12:00:00", "credit")], null, today);
-  assert.equal(r.left, 2400000); assert.equal(r.days, 31);
+  assert.deepEqual([r.income, r.out, r.days], [3150000, 700100, 31]);
+  assert.equal(r.opening, 200000, "what's left on the 1st, after today's bill");
+  assert.equal(calculateNextMonth({ ...b, previewLeftover: true }, [], null, today).income, 3350000);
 });
 test("spending in the same second as a balance update still counts", () => {
   const b = base({ currentBalance: 260000, balanceSetAt: "2026-12-30T08:00:00" });
@@ -97,8 +100,4 @@ test("on payday itself, pay can be marked as in the balance and isn't added twic
 test("other income doesn't count as pay", () => {
   const b = base({ currentBalance: 1, balanceSetAt: "2026-12-20T08:00:00", incomes: [{ ...salary, category: "side-hustle" }] });
   assert.equal(calculate(b, [], null, today).balanceIsOld, true);
-});
-test("next month uses repeating pay, unless different pay is typed for it", () => {
-  assert.equal(calculateNextMonth(base({ incomes: [salary] }), [], null, today).income, 2600000);
-  assert.equal(calculateNextMonth(base({ incomes: [salary], previewIncomes: [{ id: "x", amount: 3000000, payDate: "", recurring: "none", currency: "KRW", category: "paycheck" }] }), [], null, today).income, 3000000);
 });

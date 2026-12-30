@@ -46,12 +46,13 @@ export async function readExtra(env, userId, id) {
   return row ? JSON.parse(row.data) : null;
 }
 export async function writeExtra(env, userId, id, data) {
-  const { balancePaidIds, cardClosingSameMonth, quickButtons, hideRepeats, ...rest } = data;
+  const { balancePaidIds, cardClosingSameMonth, quickButtons, hideRepeats, previewLeftover, ...rest } = data;
   const next = { ...rest };
   if (balancePaidIds != null) next.balancePaidIds = JSON.parse(balancePaidIds);
   if (cardClosingSameMonth != null) next.cardClosingSameMonth = Boolean(cardClosingSameMonth);
   if (quickButtons != null) next.quickButtons = JSON.parse(quickButtons);
   if (hideRepeats != null) next.hideRepeats = Boolean(hideRepeats);
+  if (previewLeftover != null) next.previewLeftover = Boolean(previewLeftover);
   // json_patch drops keys set to null, so leave those out to keep whatever was saved before.
   for (const key of Object.keys(next)) if (next[key] === null) delete next[key];
   const saved = (await readExtra(env, userId, id)) || {};

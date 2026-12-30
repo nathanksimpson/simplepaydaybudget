@@ -186,7 +186,9 @@ async function handleGetBudget(env, user, budgetId) {
     cardClosingSameMonth: Boolean(budget.card_closing_same_month),
     checkCardDigits: budget.check_card_digits ?? "",
     quickButtons: JSON.parse(budget.quick_buttons || "[]"),
-    hideRepeats: Boolean(budget.hide_repeats)
+    hideRepeats: Boolean(budget.hide_repeats),
+    previewMonth: budget.preview_month ?? "",
+    previewLeftover: budget.preview_leftover == null ? null : Boolean(budget.preview_leftover)
   });
 }
 __name(handleGetBudget, "handleGetBudget");
@@ -275,7 +277,9 @@ async function handlePutBudget(request, env, user, budgetId) {
         card_closing_same_month = COALESCE(?, card_closing_same_month),
         check_card_digits = COALESCE(?, check_card_digits),
         quick_buttons = COALESCE(?, quick_buttons),
-        hide_repeats = COALESCE(?, hide_repeats)
+        hide_repeats = COALESCE(?, hide_repeats),
+        preview_month = COALESCE(?, preview_month),
+        preview_leftover = COALESCE(?, preview_leftover)
        WHERE user_id = ?`
     ).bind(
       extra.balanceSetAt,
@@ -286,6 +290,8 @@ async function handlePutBudget(request, env, user, budgetId) {
       extra.checkCardDigits,
       extra.quickButtons,
       extra.hideRepeats,
+      extra.previewMonth,
+      extra.previewLeftover,
       user.id
     ),
     env.DB.prepare("DELETE FROM incomes WHERE user_id = ?").bind(user.id),
@@ -512,7 +518,9 @@ function parseBudget(payload) {
         currency: asCurrency(b?.currency, displayCurrency),
         method: b?.method === "credit" ? "credit" : "account"
       })).filter((b) => b.name)) : null,
-      hideRepeats: typeof raw.hideRepeats === "boolean" ? Number(raw.hideRepeats) : null
+      hideRepeats: typeof raw.hideRepeats === "boolean" ? Number(raw.hideRepeats) : null,
+      previewMonth: /^\d{4}-\d{2}$/.test(raw.previewMonth) ? raw.previewMonth : null,
+      previewLeftover: typeof raw.previewLeftover === "boolean" ? Number(raw.previewLeftover) : null
     }
   };
 }
@@ -927,7 +935,7 @@ CREATE INDEX IF NOT EXISTS idx_preview_incomes_user ON preview_incomes(user_id);
 CREATE INDEX IF NOT EXISTS idx_preview_expenses_user ON preview_expenses(user_id);
 `;
 // Raise this number whenever the tables or columns below change. It makes the setup run once more.
-var SCHEMA_VERSION = "8";
+var SCHEMA_VERSION = "9";
 var databaseReady = false;
 // Every column added since the first version: table, column, type.
 var ADDED_COLUMNS = [
@@ -959,6 +967,8 @@ var ADDED_COLUMNS = [
   ["budgets", "name", "TEXT NOT NULL DEFAULT ''"],
   ["budgets", "quick_buttons", "TEXT NOT NULL DEFAULT '[]'"],
   ["budgets", "hide_repeats", "INTEGER NOT NULL DEFAULT 0"],
+  ["budgets", "preview_month", "TEXT NOT NULL DEFAULT ''"],
+  ["budgets", "preview_leftover", "INTEGER"],
   ...AUTH_COLUMNS
 ];
 async function applySchema(db) {

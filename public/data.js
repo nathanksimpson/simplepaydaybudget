@@ -25,7 +25,7 @@ export const CURRENCIES = [
   ["CLP", "Chilean pesos (CLP)"],
 ];
 // The shape of a saved budget: starting values, clean-up of loaded data, categories and sample data.
-import { addDays, ymd } from "./calc.js";
+import { addDays, nextMonth, ymd } from "./calc.js";
 
 const CODES = CURRENCIES.map(([code]) => code);
 
@@ -126,8 +126,53 @@ export function groupsToCategories(d) {
   return { ...d, expenses: move(d.expenses), previewExpenses: move(d.previewExpenses), customExpenseCategories: custom, expenseCategoryOrder: order, billGroups: [], billGroupOrder: [] };
 }
 
+// Your payday comes from your pay: the first income in the Paycheck category. One place to set it, not two.
+export const payOf = (b) => b.incomes.find((i) => i.category === "paycheck" && i.payDate);
+export function syncPayday(b) {
+  const pay = payOf(b);
+  if (!pay && b.interval > 1) return b; // an old "every 3 weeks" schedule, which one income can't describe
+  const repeats = Boolean(pay && pay.recurring !== "none");
+  Object.assign(b, {
+    scheduleMode: repeats ? "recurring" : "manual",
+    manualDate: pay && !repeats ? pay.payDate : "",
+    anchorDate: repeats ? pay.payDate : "",
+    recurrenceType: repeats ? pay.recurring : "monthly",
+    interval: 1,
+  });
+  return b;
+}
+// "Next month" used to keep its own pay and one-offs, with no dates. They move into the normal lists,
+// dated at the end of that month so they don't change this pay period.
+function oneList(b, d, today) {
+  const { start, end } = nextMonth(today);
+  const lastDay = ymd(addDays(end, -1));
+  const typedPay = [...b.previewIncomes];
+  const date = b.scheduleMode === "recurring" ? b.anchorDate : b.manualDate;
+  if (!payOf(b) && date && b.interval === 1) {
+    const at = typedPay.findIndex((i) => i.category === "paycheck" && i.amount);
+    const [known] = at >= 0 ? typedPay.splice(at, 1) : [];
+    b.incomes = [{ id: newId(), name: known?.name || "Pay", amount: known?.amount || 0, currency: known?.currency || b.displayCurrency, recurring: b.scheduleMode === "recurring" ? b.recurrenceType : "none", payDate: date, category: "paycheck" }, ...b.incomes];
+  }
+  const dated = (item, field) => (item[field] ? item : { ...item, [field]: lastDay, recurring: "none" });
+  b.incomes = [...b.incomes, ...typedPay.map((i) => dated(i, "payDate"))];
+  b.expenses = [...b.expenses, ...b.previewExpenses.map((i) => dated(i, "dueDate"))];
+  b.previewIncomes = [];
+  b.previewExpenses = [];
+  b.previewIncludedExpenseIds = [];
+  // What you leave out or change is for one month only, so it starts fresh when the month moves on.
+  const month = ymd(start).slice(0, 7);
+  if (d.previewMonth && d.previewMonth !== month) {
+    b.previewExcludedExpenseIds = [];
+    b.previewExpenseOverrides = {};
+    b.previewLeftover = false;
+  } else b.previewLeftover = d.previewLeftover ?? b.previewStartingBalance > 0;
+  b.previewStartingBalance = 0;
+  b.previewMonth = month;
+  return syncPayday(b);
+}
+
 // Everything loaded from the server or a file goes through here, so the screens can trust it.
-export function cleanBudget(raw) {
+export function cleanBudget(raw, today = new Date()) {
   const d = groupsToCategories(raw && typeof raw === "object" ? raw : {});
   const custom = (value) => list(value).slice(0, 40).map((c) => ({ id: text(c?.id, 64) || newId(), name: text(c?.name, 32), color: /^#[0-9a-f]{6}$/i.test(c?.color) ? c.color : "#475569" })).filter((c) => c.name);
   const untouched = !d.currentBalance && !list(d.incomes).length && !list(d.expenses).length && !d.manualDate && !d.anchorDate;
@@ -143,7 +188,7 @@ export function cleanBudget(raw) {
   const expenses = (value) => list(value).slice(0, 50).map((i) => ({ ...row(i), dueDate: date(i?.dueDate), category: text(i?.category, 64) || "other" }));
   const overrides = {};
   for (const [id, entry] of Object.entries(d.previewExpenseOverrides || {})) overrides[id] = { amount: money(entry?.amount) };
-  return {
+  return oneList({
     currentBalance: money(d.currentBalance),
     displayCurrency: currency,
     dailyTargetEnabled: Boolean(d.dailyTargetEnabled),
@@ -178,7 +223,7 @@ export function cleanBudget(raw) {
     checkCardDigits: text(d.checkCardDigits, 4),
     quickButtons: list(d.quickButtons).slice(0, 12).map((b) => ({ id: text(b?.id, 64) || newId(), name: text(b?.name), amount: money(b?.amount), currency: oneOf(b?.currency, CODES, currency), method: oneOf(b?.method, ["account", "credit"], "account") })).filter((b) => b.name),
     hideRepeats: Boolean(d.hideRepeats),
-  };
+  }, d, today);
 }
 
 // Backups come in two shapes: this app's, and the first one-page version's ("balance", "bills").
@@ -217,7 +262,6 @@ export function sampleData(today) {
   const main = {
     budget: cleanBudget({
       currentBalance: 1640000, displayCurrency: "KRW", balanceSetAt: at(-4, "09:00"),
-      scheduleMode: "recurring", recurrenceType: "monthly", anchorDate: on(19), interval: 1,
       expenses: [
         bill("Rent", 550000, 6, "housing"), bill("Maintenance fee", 92000, 6, "utilities"),
         bill("Gas and electric", 61000, 11, "utilities"), bill("Phone", 45000, 3, "utilities"),
@@ -234,7 +278,7 @@ export function sampleData(today) {
   };
   const trip = {
     budget: cleanBudget({
-      currentBalance: 900000, displayCurrency: "KRW", balanceSetAt: at(-1, "09:00"), scheduleMode: "manual", manualDate: on(12),
+      currentBalance: 900000, displayCurrency: "KRW", balanceSetAt: at(-1, "09:00"), incomes: [{ name: "Trip ends", amount: 0, payDate: on(12), recurring: "none", category: "paycheck", currency: "KRW" }],
       expenses: [{ ...bill("Guesthouse", 240000, 5, "housing"), recurring: "none" }, { ...bill("Rental car", 180000, 5, "transport"), recurring: "none" }],
     }),
     spending: [buy("Flights", 128000, -1, "20:10", "account")],

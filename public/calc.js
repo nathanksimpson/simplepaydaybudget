@@ -108,7 +108,8 @@ export function makeConvert(rates, target) {
 }
 
 // ---------- this payday ----------
-export function calculate(budget, spending, rates, today) {
+// "endDate" looks ahead to a day other than payday.
+export function calculate(budget, spending, rates, today, endDate = null) {
   const convert = makeConvert(rates, budget.displayCurrency);
   const missing = new Set();
   const inMain = (amount, currency) => {
@@ -122,7 +123,7 @@ export function calculate(budget, spending, rates, today) {
   const clock = budget.balanceSetAt || "";
   // Everything is worked out from the last time the balance was confirmed.
   const start = clock ? parseYMD(clock) : today;
-  const until = payday || addDays(today, 1);
+  const until = endDate || payday || addDays(today, 1);
   const paid = new Set(budget.balancePaidIds || []);
   // Bills your card alerts show as paid. If that was before the balance was typed in, the balance
   // already shows it. If after, take it off the balance now rather than waiting for the due date.
@@ -142,6 +143,7 @@ export function calculate(budget, spending, rates, today) {
     }
   }
   for (const income of budget.incomes) {
+    if (!income.amount) continue; // pay with no amount only says when payday is
     for (const day of occurrences(income.payDate, income.recurring, start, until)) {
       if (alreadyPaid(income.id, day)) continue;
       events.push({ kind: "income", id: income.id, name: income.name, category: income.category, day, amount: inMain(income.amount, income.currency) });
@@ -230,38 +232,29 @@ export function nextMonth(today) {
   const start = new Date(today.getFullYear(), today.getMonth() + 1, 1);
   return { start, end: new Date(today.getFullYear(), today.getMonth() + 2, 1) };
 }
-export function isIncludedNextMonth(budget, bill) {
-  return bill.recurring === "monthly"
-    ? !budget.previewExcludedExpenseIds.includes(bill.id)
-    : budget.previewIncludedExpenseIds.includes(bill.id);
-}
+export const isIncludedNextMonth = (budget, bill) => !budget.previewExcludedExpenseIds.includes(bill.id);
 export function nextMonthAmount(budget, bill) {
   return budget.previewExpenseOverrides[bill.id]?.amount ?? bill.amount;
 }
-function timesInMonth(item, dateField, start, end) {
-  if (item.recurring === "none" || !item[dateField]) return 1;
-  return occurrences(item[dateField], item.recurring, start, end).length;
-}
-// Repeating income counts next month without typing it again, unless you've entered different pay for that month.
-export function regularIncome(budget, today) {
+// How often something lands in next month. No date but repeating monthly still means once.
+export function timesNextMonth(item, field, today) {
   const { start, end } = nextMonth(today);
-  const typedPay = budget.previewIncomes.some((i) => i.category === "paycheck");
-  return budget.incomes
-    .filter((i) => i.recurring !== "none" && !(typedPay && i.category === "paycheck"))
-    .map((i) => ({ ...i, times: occurrences(i.payDate, i.recurring, start, end).length }))
-    .filter((i) => i.times);
+  if (!item[field]) return item.recurring === "monthly" ? 1 : 0;
+  return occurrences(item[field], item.recurring, start, end).length;
 }
 export function calculateNextMonth(budget, spending, rates, today) {
   const { start, end } = nextMonth(today);
   const convert = makeConvert(rates, budget.displayCurrency);
   const missing = new Set();
   const total = (item, amount, field) => {
-    const value = convert(amount * timesInMonth(item, field, start, end), item.currency);
+    const value = convert(amount * timesNextMonth(item, field, today), item.currency);
     if (value == null) missing.add(item.currency);
     return value ?? 0;
   };
-  const income = budget.previewIncomes.reduce((sum, item) => sum + total(item, item.amount, "payDate"), 0)
-    + regularIncome(budget, today).reduce((sum, item) => sum + total(item, item.amount, "payDate"), 0);
+  // What should be in the account when the month starts, before everyday spending.
+  const opening = calculate(budget, spending, rates, today, start).leftover;
+  const income = budget.incomes.reduce((sum, item) => sum + total(item, item.amount, "payDate"), 0)
+    + (budget.previewLeftover ? opening : 0);
   const byCategory = new Map();
   let out = 0;
   const spend = (category, value) => {
@@ -271,13 +264,12 @@ export function calculateNextMonth(budget, spending, rates, today) {
   for (const bill of budget.expenses) {
     if (isIncludedNextMonth(budget, bill)) spend(bill.category, total(bill, nextMonthAmount(budget, bill), "dueDate"));
   }
-  for (const item of budget.previewExpenses) spend(item.category, total(item, item.amount, "dueDate"));
   let card = 0;
   for (const bill of cardBills(budget, spending, convert).values()) {
     if (bill.due >= start && bill.due < end) card += bill.amount;
   }
   if (card) spend("debt", card);
-  const left = budget.previewStartingBalance + income - out;
+  const left = income - out;
   const days = daysBetween(start, end);
-  return { start, days, income, out, card, left, perDay: left / days, byCategory, missing: [...missing] };
+  return { start, days, income, opening, out, card, left, perDay: left / days, byCategory, missing: [...missing] };
 }

@@ -7,7 +7,6 @@
   --page: #edf2ee; --surface: #fff; --ink: #17322a; --soft: #546b62; --line: #cfdad3;
   --green: #1d5a48; --green-ink: #1d5a48; --on-green: #f2f8f4; --on-green-soft: #b9d3c7;
   --gold: #eab63e; --gold-ink: #2d2205; --blue: #3f63a0; --red: #b5411f; --tint: #e2ebe5;
-  --income: #2f8f66;
   --control: 44px;
   color-scheme: light;
 }
@@ -182,6 +181,7 @@ button.row:hover, .bill-row:hover { background: color-mix(in srgb, var(--tint) 6
 .sum > :nth-child(even) { text-align: right; }
 .check-row { display: flex; align-items: center; gap: 12px; min-height: 56px; border-bottom: 1px solid var(--line); }
 .check-row label { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; min-height: 48px; cursor: pointer; }
+.check-row .text > span { display: block; }
 .check-row .amount-input { width: 130px !important; text-align: right; font-variant-numeric: tabular-nums; }
 .check-row.off .text, .check-row.off input:not([type=checkbox]) { opacity: .5; }
 .bars { display: grid; grid-template-columns: minmax(90px, auto) 1fr auto; gap: 10px 14px; align-items: center; padding: 14px 0; }
@@ -292,6 +292,7 @@ h2:focus { outline: none; }
   body:has(input:not([type=checkbox]):not([type=radio]):focus, textarea:focus) .nav { display: none; }
 }
 @media (max-width: 350px) {
+  .nav button { font-size: 11.5px; }
   .grid2 { grid-template-columns: 1fr; }
   .sort-row select { width: 124px; }
   .hero-number { font-size: 44px; }
