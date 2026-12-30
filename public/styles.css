@@ -54,6 +54,12 @@ input[type=checkbox] { width: 20px; height: 20px; margin: 0; accent-color: var(-
 /* ---- frame ---- */
 .topbar { position: sticky; top: 0; z-index: 15; background: var(--page); display: flex; align-items: center; gap: 32px; padding: 12px max(24px, calc(50vw - 516px)); }
 .brand { font-weight: 800; font-stretch: 125%; font-size: 19px; }
+.budget-switch { display: flex; align-items: center; gap: 6px; min-height: 40px; max-width: 220px; padding: 0 10px 0 14px; margin-left: -14px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font-weight: 650; }
+.budget-switch span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.budget-switch svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.budget-row { display: flex; align-items: center; gap: 14px; border-bottom: 1px solid var(--line); }
+.budget-row .row { border: 0; }
+.budget-row [aria-current] .text { font-weight: 700; }
 .nav { display: flex; gap: 4px; }
 .nav button { min-height: 40px; padding: 0 14px; border: 0; border-radius: 8px; background: none; color: var(--soft); font-weight: 600; }
 .nav button:hover { color: var(--ink); }
@@ -216,7 +222,8 @@ h2:focus { outline: none; }
 .auth-panel form { display: grid; gap: 14px; margin: 22px 0; }
 
 @media (max-width: 760px) {
-  .topbar { padding: 12px 18px 10px; }
+  .topbar { padding: 10px 16px; gap: 14px; }
+  .budget-switch { min-height: 44px; margin: 0; max-width: 46vw; }
   .screen { padding: 4px 16px calc(110px + env(safe-area-inset-bottom)); }
   .notice { margin: 0 16px 12px; }
   /* On a phone the menu sits at the bottom, within thumb reach. */

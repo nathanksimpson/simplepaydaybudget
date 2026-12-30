@@ -179,7 +179,7 @@ export function sampleData(today) {
   const on = (n) => ymd(addDays(today, n));
   const bill = (name, amount, n, cat, groupId = "") => ({ id: newId(), name, amount, dueDate: on(n), recurring: "monthly", currency: "KRW", category: cat, groupId });
   const buy = (name, amount, n, time, method = "account", source = "typed") => ({ id: newId(), name, amount, currency: "KRW", spentAt: at(n, time), method, installments: 1, source });
-  return {
+  const main = {
     budget: cleanBudget({
       currentBalance: 1640000, displayCurrency: "KRW", balanceSetAt: at(-4, "09:00"),
       scheduleMode: "recurring", recurrenceType: "monthly", anchorDate: on(19), interval: 1,
@@ -192,9 +192,17 @@ export function sampleData(today) {
       previewIncomes: [{ name: "Salary", amount: 2700000, category: "paycheck", currency: "KRW" }],
     }),
     spending: [
-      buy("NETFLIX.COM", 13500, 0, "00:02", "credit", "alert"), buy("SKT", 45000, 0, "00:03", "account", "alert"), buy("Coffee", 4500, 0, "00:01"), buy("Emart", 38200, -1, "19:12", "account", "alert"), buy("Lunch", 9000, -1, "12:20"), buy("Bus card top-up", 20000, -1, "08:05"),
+      buy("NETFLIX.COM", 13500, 0, "00:02", "credit", "alert"), buy("Coffee", 4500, 0, "00:01"), buy("SKT", 45000, -1, "19:40", "account", "alert"), buy("Emart", 38200, -1, "19:12", "account", "alert"), buy("Lunch", 9000, -1, "12:20"), buy("Bus card top-up", 20000, -1, "08:05"),
       buy("Coupang", 27900, -2, "21:40", "credit", "alert"), buy("Lunch", 9000, -2, "12:31"), buy("GS25", 3400, -3, "22:10", "account", "alert"), buy("Coffee", 4500, -3, "08:40"),
       buy("Hongdae Books", 16500, -3, "18:02", "account", "alert"), buy("Lunch", 9000, -6, "12:25"), buy("Emart", 52100, -33, "18:30", "account", "alert"), buy("Olive Young", 23800, -36, "17:10", "credit", "alert"), buy("Lunch", 9000, -38, "12:30"),
     ],
   };
+  const trip = {
+    budget: cleanBudget({
+      currentBalance: 900000, displayCurrency: "KRW", balanceSetAt: at(-1, "09:00"), scheduleMode: "manual", manualDate: on(12),
+      expenses: [{ ...bill("Guesthouse", 240000, 5, "housing"), recurring: "none" }, { ...bill("Rental car", 180000, 5, "transport"), recurring: "none" }],
+    }),
+    spending: [buy("Flights", 128000, -1, "20:10", "account")],
+  };
+  return { main, trip };
 }

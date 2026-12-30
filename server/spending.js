@@ -1,5 +1,6 @@
 // Spending log, phone key, and the address phones send Hana payment alerts to.
 import { parseAlert } from "../public/alerts.js";
+import { balanceSetAt, checkCardDigits, listBudgets, ownsBudget, startClock } from "./budgets.js";
 
 export const SPENDING_SCHEMA = `
 CREATE TABLE IF NOT EXISTS spending (
@@ -93,31 +94,32 @@ function cleanSpend(raw, currencies) {
 
 // The first time someone logs spending, remember "the balance was right just before this".
 // COALESCE keeps the time that is already there, if there is one.
-async function startBalanceClock(env, userId, spentAt, nowLocal) {
+async function startBalanceClock(env, userId, budgetId, spentAt, nowLocal) {
   const start = spentAt.slice(0, 10) >= nowLocal.slice(0, 10) ? shiftSeconds(spentAt, -1) : nowLocal;
-  await env.DB.prepare("UPDATE budgets SET balance_set_at = COALESCE(balance_set_at, ?) WHERE user_id = ?")
-    .bind(start, userId)
-    .run();
+  await startClock(env, userId, budgetId, start);
 }
 
-export async function handleSpending(request, env, user, currencies) {
+export async function handleSpending(request, env, user, currencies, budgetId) {
   const url = new URL(request.url);
   const id = url.pathname.slice("/api/spending/".length);
 
   if (request.method === "GET") {
     // Long enough to cover a 12-month installment.
     const since = shiftSeconds(koreaNow(), -400 * 86400);
-    const [rows, budget, unread, key] = await Promise.all([
-      env.DB.prepare("SELECT * FROM spending WHERE user_id = ? AND spent_at >= ? ORDER BY spent_at DESC LIMIT 4000").bind(user.id, since).all(),
-      env.DB.prepare("SELECT balance_set_at FROM budgets WHERE user_id = ?").bind(user.id).first(),
+    const [rows, setAt, unread, key, budgets] = await Promise.all([
+      env.DB.prepare("SELECT * FROM spending WHERE user_id = ? AND budget_id = ? AND spent_at >= ? ORDER BY spent_at DESC LIMIT 4000").bind(user.id, budgetId, since).all(),
+      balanceSetAt(env, user.id, budgetId),
       env.DB.prepare("SELECT id, body, received_at FROM unread_alerts WHERE user_id = ? ORDER BY received_at DESC").bind(user.id).all(),
-      env.DB.prepare("SELECT created_at, last_used_at FROM alert_keys WHERE user_id = ?").bind(user.id).first(),
+      env.DB.prepare("SELECT created_at, last_used_at, budget_id FROM alert_keys WHERE user_id = ?").bind(user.id).first(),
+      listBudgets(env, user.id),
     ]);
     return reply({
       spending: (rows.results ?? []).map(toRow),
-      balanceSetAt: budget?.balance_set_at ?? "",
-      unread: (unread.results ?? []).map((r) => ({ id: r.id, body: r.body, receivedAt: r.received_at })),
-      alertKey: key ? { createdAt: key.created_at, lastUsedAt: key.last_used_at } : null,
+      balanceSetAt: setAt,
+      budgets,
+      // Alerts belong to one budget, so only show the unread ones there.
+      unread: (budgetId === (key?.budget_id ?? "main") ? unread.results ?? [] : []).map((r) => ({ id: r.id, body: r.body, receivedAt: r.received_at })),
+      alertKey: key ? { createdAt: key.created_at, lastUsedAt: key.last_used_at, budgetId: key.budget_id } : null,
     });
   }
 
@@ -133,18 +135,21 @@ export async function handleSpending(request, env, user, currencies) {
   if (request.method === "POST" && !id) {
     const newId = crypto.randomUUID();
     await env.DB.prepare(
-      `INSERT INTO spending (id, user_id, name, amount, currency, spent_at, method, installments, category, bill_id, source, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'typed', ?)`,
-    ).bind(newId, user.id, data.name, data.amount, data.currency, data.spentAt, data.method, data.installments, data.category, data.billId, new Date().toISOString()).run();
+      `INSERT INTO spending (id, user_id, name, amount, currency, spent_at, method, installments, category, bill_id, budget_id, source, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'typed', ?)`,
+    ).bind(newId, user.id, data.name, data.amount, data.currency, data.spentAt, data.method, data.installments, data.category, data.billId, budgetId, new Date().toISOString()).run();
     const now = LOCAL_TIME.test(String(raw.now)) ? raw.now : koreaNow();
-    await startBalanceClock(env, user.id, data.spentAt, now);
-    const budget = await env.DB.prepare("SELECT balance_set_at FROM budgets WHERE user_id = ?").bind(user.id).first();
-    return reply({ item: { id: newId, source: "typed", ...data }, balanceSetAt: budget?.balance_set_at ?? "" }, 201);
+    await startBalanceClock(env, user.id, budgetId, data.spentAt, now);
+    const setAt = await balanceSetAt(env, user.id, budgetId);
+    return reply({ item: { id: newId, source: "typed", ...data }, balanceSetAt: setAt }, 201);
   }
   if (request.method === "PUT" && id) {
+    // Sending a different budget moves the purchase there.
+    const moveTo = typeof raw.moveTo === "string" && raw.moveTo ? raw.moveTo : budgetId;
+    if (!(await ownsBudget(env, user.id, moveTo))) return reply({ error: "That budget was deleted." }, 404);
     const result = await env.DB.prepare(
-      "UPDATE spending SET name = ?, amount = ?, currency = ?, spent_at = ?, method = ?, installments = ?, category = ?, bill_id = ? WHERE id = ? AND user_id = ?",
-    ).bind(data.name, data.amount, data.currency, data.spentAt, data.method, data.installments, data.category, data.billId, id, user.id).run();
+      "UPDATE spending SET name = ?, amount = ?, currency = ?, spent_at = ?, method = ?, installments = ?, category = ?, bill_id = ?, budget_id = ? WHERE id = ? AND user_id = ?",
+    ).bind(data.name, data.amount, data.currency, data.spentAt, data.method, data.installments, data.category, data.billId, moveTo, id, user.id).run();
     if (!result.meta.changes) return reply({ error: "That spending was already deleted." }, 404);
     return reply({ ok: true });
   }
@@ -157,18 +162,22 @@ export async function handleDismissUnread(env, user, id) {
 }
 
 // Makes a new phone key. Only a hash is stored, so the key itself can be shown once and never again.
-export async function handleAlertKey(request, env, user, demoEmail) {
+export async function handleAlertKey(request, env, user, demoEmail, budgetId) {
   if (user.email === demoEmail) return reply({ error: "Create your own account to connect a phone." }, 403);
   if (request.method === "DELETE") {
     await env.DB.prepare("DELETE FROM alert_keys WHERE user_id = ?").bind(user.id).run();
     return reply({ ok: true });
   }
+  if (request.method === "PUT") { // choose which budget the alerts go to
+    await env.DB.prepare("UPDATE alert_keys SET budget_id = ? WHERE user_id = ?").bind(budgetId, user.id).run();
+    return reply({ ok: true });
+  }
   const bytes = crypto.getRandomValues(new Uint8Array(24));
   const key = `pay_${[...bytes].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
   await env.DB.prepare(
-    `INSERT INTO alert_keys (user_id, key_hash, created_at) VALUES (?, ?, ?)
+    `INSERT INTO alert_keys (user_id, key_hash, created_at, budget_id) VALUES (?, ?, ?, ?)
      ON CONFLICT(user_id) DO UPDATE SET key_hash = excluded.key_hash, created_at = excluded.created_at, last_used_at = NULL`,
-  ).bind(user.id, await hash(key), new Date().toISOString()).run();
+  ).bind(user.id, await hash(key), new Date().toISOString(), budgetId).run();
   return reply({ key }, 201);
 }
 
@@ -177,9 +186,10 @@ export async function handleAlertKey(request, env, user, demoEmail) {
 export async function handleAlert(request, env) {
   const key = (request.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
   if (!key) return reply({ error: "Missing key." }, 401);
-  const owner = await env.DB.prepare("SELECT user_id FROM alert_keys WHERE key_hash = ?").bind(await hash(key)).first();
+  const owner = await env.DB.prepare("SELECT user_id, budget_id FROM alert_keys WHERE key_hash = ?").bind(await hash(key)).first();
   if (!owner) return reply({ error: "That key isn't valid. Make a new one in Settings." }, 401);
   const userId = owner.user_id;
+  const budgetId = (await ownsBudget(env, userId, owner.budget_id)) ? owner.budget_id : "main";
 
   const body = (await request.text()).slice(0, 8000);
   let text = body;
@@ -192,8 +202,7 @@ export async function handleAlert(request, env) {
 
   const now = koreaNow();
   await env.DB.prepare("UPDATE alert_keys SET last_used_at = ? WHERE user_id = ?").bind(new Date().toISOString(), userId).run();
-  const settings = await env.DB.prepare("SELECT check_card_digits FROM budgets WHERE user_id = ?").bind(userId).first();
-  const alert = parseAlert(text, now, settings?.check_card_digits ?? "");
+  const alert = parseAlert(text, now, await checkCardDigits(env, userId, budgetId));
   if (alert.type === "ignore") return reply({ result: "ignored", reason: alert.reason });
 
   const dayAgo = new Date(Date.now() - 86400 * 1000).toISOString();
@@ -224,11 +233,11 @@ export async function handleAlert(request, env) {
   const bucket = alert.hasTime ? "" : Math.floor(Date.now() / 120000);
   const textHash = await hash(`${bucket}|${text.replace(/\s+/g, "")}`);
   const added = await env.DB.prepare(
-    `INSERT OR IGNORE INTO spending (id, user_id, name, amount, currency, spent_at, method, installments, source, has_time, text_hash, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'alert', ?, ?, ?)`,
-  ).bind(crypto.randomUUID(), userId, alert.name, alert.amount, alert.currency, alert.spentAt, alert.method, alert.installments, alert.hasTime ? 1 : 0, textHash, new Date().toISOString()).run();
+    `INSERT OR IGNORE INTO spending (id, user_id, name, amount, currency, spent_at, method, installments, budget_id, source, has_time, text_hash, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'alert', ?, ?, ?)`,
+  ).bind(crypto.randomUUID(), userId, alert.name, alert.amount, alert.currency, alert.spentAt, alert.method, alert.installments, budgetId, alert.hasTime ? 1 : 0, textHash, new Date().toISOString()).run();
   if (!added.meta.changes) return reply({ result: "duplicate" });
-  await startBalanceClock(env, userId, alert.spentAt, now);
+  await startBalanceClock(env, userId, budgetId, alert.spentAt, now);
   return reply({ result: "added", name: alert.name, amount: alert.amount, currency: alert.currency, method: alert.method }, 201);
 }
 

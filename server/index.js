@@ -1,3 +1,4 @@
+import { BUDGETS_SCHEMA, MAIN, findBudget, handleBudgets, readExtra, writeExtra } from "./budgets.js";
 import { SPENDING_SCHEMA, handleAlert, handleAlertKey, handleDismissUnread, handleSpending } from "./spending.js";
 var __defProp = Object.defineProperty;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
@@ -331,7 +332,8 @@ function asCurrency(value, fallback = "USD") {
   return isOneOf(value, CURRENCIES) ? value : fallback;
 }
 __name(asCurrency, "asCurrency");
-async function handleGetBudget(env, user) {
+async function handleGetBudget(env, user, budgetId) {
+  if (budgetId !== MAIN) return json({ ...emptyBudget(), ...await readExtra(env, user.id, budgetId) });
   const budget = await env.DB.prepare("SELECT * FROM budgets WHERE user_id = ?").bind(user.id).first();
   const incomes = await env.DB.prepare(
     "SELECT * FROM incomes WHERE user_id = ? ORDER BY sort_order, id"
@@ -402,7 +404,7 @@ async function handleGetBudget(env, user) {
   });
 }
 __name(handleGetBudget, "handleGetBudget");
-async function handlePutBudget(request, env, user) {
+async function handlePutBudget(request, env, user, budgetId) {
   let payload;
   try {
     payload = await request.json();
@@ -411,6 +413,10 @@ async function handlePutBudget(request, env, user) {
   }
   const parsed = parseBudget(payload);
   if (!parsed.ok) return errorJson(parsed.message, 400);
+  if (budgetId !== MAIN) {
+    await writeExtra(env, user.id, budgetId, parsed.data);
+    return json({ ok: true });
+  }
   const now = (/* @__PURE__ */ new Date()).toISOString();
   const extra = parsed.data;
   const statements = [
@@ -1125,7 +1131,7 @@ CREATE INDEX IF NOT EXISTS idx_preview_expenses_user ON preview_expenses(user_id
 var DEMO_EMAIL = "demo@local.test";
 var DEMO_PASSWORD = "payday-demo";
 // Raise this number whenever the tables or columns below change. It makes the setup run once more.
-var SCHEMA_VERSION = "4";
+var SCHEMA_VERSION = "5";
 var databaseReady = false;
 // Every column added since the first version: table, column, type.
 var ADDED_COLUMNS = [
@@ -1151,15 +1157,19 @@ var ADDED_COLUMNS = [
   ["budgets", "card_closing_day", "INTEGER NOT NULL DEFAULT 31"],
   ["budgets", "card_closing_same_month", "INTEGER NOT NULL DEFAULT 0"],
   ["budgets", "check_card_digits", "TEXT NOT NULL DEFAULT ''"],
-  ["spending", "bill_id", "TEXT NOT NULL DEFAULT ''"]
+  ["spending", "bill_id", "TEXT NOT NULL DEFAULT ''"],
+  ["spending", "budget_id", "TEXT NOT NULL DEFAULT 'main'"],
+  ["alert_keys", "budget_id", "TEXT NOT NULL DEFAULT 'main'"],
+  ["budgets", "name", "TEXT NOT NULL DEFAULT ''"]
 ];
 async function applySchema(db) {
   // A batch is one trip to the database, however many statements are in it.
-  await db.batch(`${SCHEMA_SQL};${SPENDING_SCHEMA}`.split(";").map((part) => part.trim()).filter(Boolean).map((sql) => db.prepare(sql)));
+  await db.batch(`${SCHEMA_SQL};${SPENDING_SCHEMA};${BUDGETS_SCHEMA}`.split(";").map((part) => part.trim()).filter(Boolean).map((sql) => db.prepare(sql)));
   const tables = [...new Set(ADDED_COLUMNS.map(([table]) => table))];
+  // One query for every table. (Joining them with UNION breaks: Cloudflare allows only five at a time.)
   const found = await db.prepare(
-    tables.map((table) => `SELECT '${table}' AS t, name FROM pragma_table_info('${table}')`).join(" UNION ALL ")
-  ).all();
+    "SELECT t.value AS t, c.name AS name FROM json_each(?) AS t JOIN pragma_table_info(t.value) AS c"
+  ).bind(JSON.stringify(tables)).all();
   const have = new Set(found.results.map((row) => `${row.t}.${row.name}`));
   for (const [table, column, definition] of ADDED_COLUMNS) {
     if (!have.has(`${table}.${column}`)) await addColumnIfMissing(db, table, column, definition);
@@ -1240,17 +1250,22 @@ var index_default = {
       if (url.pathname === "/api/password" && request.method === "POST") {
         return handleChangePassword(request, env, user);
       }
+      if (url.pathname === "/api/budgets" || url.pathname.startsWith("/api/budgets/")) {
+        return handleBudgets(request, env, user);
+      }
+      const budgetId = await findBudget(request, env, user.id);
+      if (!budgetId) return errorJson("That budget was deleted.", 404);
       if (url.pathname === "/api/budget" && request.method === "GET") {
-        return handleGetBudget(env, user);
+        return handleGetBudget(env, user, budgetId);
       }
       if (url.pathname === "/api/budget" && request.method === "PUT") {
-        return handlePutBudget(request, env, user);
+        return handlePutBudget(request, env, user, budgetId);
       }
       if (url.pathname === "/api/spending" || url.pathname.startsWith("/api/spending/")) {
-        return handleSpending(request, env, user, CURRENCIES);
+        return handleSpending(request, env, user, CURRENCIES, budgetId);
       }
-      if (url.pathname === "/api/alert-key" && ["POST", "DELETE"].includes(request.method)) {
-        return handleAlertKey(request, env, user, DEMO_EMAIL);
+      if (url.pathname === "/api/alert-key" && ["POST", "PUT", "DELETE"].includes(request.method)) {
+        return handleAlertKey(request, env, user, DEMO_EMAIL, budgetId);
       }
       if (url.pathname.startsWith("/api/unread/") && request.method === "DELETE") {
         return handleDismissUnread(env, user, url.pathname.slice("/api/unread/".length));

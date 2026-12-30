@@ -12,6 +12,7 @@ Shows how much you can safely spend today. Cloudflare Worker + D1 database.
 | `public/sorting.js` | Sorts spending into categories, finds repeat purchases |
 | `public/sortable.js` | Drag to reorder |
 | `server/index.js` | Accounts and budget saving |
+| `server/budgets.js` | Extra budgets on one account |
 | `server/spending.js` | Spending log, phone keys, `POST /api/alerts` |
 | `test/` | `npm test` checks the maths and the alert reader |
 

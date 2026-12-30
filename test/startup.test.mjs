@@ -7,6 +7,7 @@ function fakeD1(db, hooks = {}) {
   const run = (sql, args, how) => {
     hooks.count = (hooks.count || 0) + 1;
     if (hooks.fail?.(sql)) throw new Error("D1_ERROR: Network connection lost.");
+    if (sql.split(/\bUNION\b/i).length > 5) throw new Error("D1_ERROR: too many terms in compound SELECT");
     const s = db.prepare(sql);
     if (how === "first") return s.get(...args) ?? null;
     if (how === "all") return { results: s.all(...args) };
@@ -61,4 +62,46 @@ test("changing the password checks the old one and logs out other devices", asyn
   assert.equal((await call("/api/me", laptop)).status, 401);
   assert.equal((await worker.fetch(post("/api/login", who), env(db))).status, 401);
   assert.equal((await worker.fetch(post("/api/login", { ...who, password: "newpassword1" }), env(db))).status, 200);
+});
+test("extra budgets are separate, private, and leave the first one alone", async () => {
+  const db = new DatabaseSync(":memory:");
+  const worker = await freshWorker();
+  const join = async (email) => (await worker.fetch(post("/api/register", { ...who, email }), env(db))).headers.get("set-cookie").split(";")[0];
+  const me = await join("me@example.com");
+  const other = await join("other@example.com");
+  const call = async (method, path, body, session = me, headers = {}) => {
+    const r = await worker.fetch(new Request(`https://payday.test${path}`, { method, headers: { Cookie: session, ...headers }, body: body && (typeof body === "string" ? body : JSON.stringify(body)) }), env(db));
+    return { status: r.status, ...(await r.json()) };
+  };
+  const spend = (amount) => ({ name: "x", amount, currency: "KRW", spentAt: "2026-12-30T12:00:00", method: "account", now: "2026-12-30T12:00:00" });
+  await call("PUT", "/api/budget", { currentBalance: 1000, displayCurrency: "KRW" });
+  const { budget } = await call("POST", "/api/budgets", { name: "Trip" });
+  const q = `?budget=${budget.id}`;
+  await call("PUT", `/api/budget${q}`, { currentBalance: 50, displayCurrency: "JPY", cardPaymentDay: 14, expenses: [{ id: "b", name: "Hotel", amount: 5 }] });
+  assert.equal((await call("GET", "/api/budget")).currentBalance, 1000);
+  const trip = await call("GET", `/api/budget${q}`);
+  assert.deepEqual([trip.currentBalance, trip.displayCurrency, trip.expenses[0].name, trip.cardPaymentDay], [50, "JPY", "Hotel", 14]);
+  const made = await call("POST", `/api/spending${q}`, spend(7));
+  assert.equal(made.balanceSetAt, "2026-12-30T11:59:59");
+  assert.equal((await call("GET", "/api/spending")).spending.length, 0);
+  assert.equal((await call("GET", `/api/spending${q}`)).spending.length, 1);
+  // another account can't see, change, or move things into it
+  for (const [m, p, b] of [["GET", `/api/budget${q}`], ["PUT", `/api/budget${q}`, {}], ["GET", `/api/spending${q}`], ["DELETE", `/api/budgets/${budget.id}`], ["PUT", `/api/budgets/${budget.id}`, { name: "hi" }]]) {
+    assert.equal((await call(m, p, b, other)).status, 404, `${m} ${p}`);
+  }
+  const theirs = await call("POST", "/api/spending", spend(3), other);
+  assert.equal((await call("PUT", `/api/spending/${theirs.item.id}`, { ...spend(3), moveTo: budget.id }, other)).status, 404);
+  // moving, and pointing phone alerts at a budget
+  await call("PUT", `/api/spending/${made.item.id}${q}`, { ...spend(7), moveTo: "main" });
+  assert.equal((await call("GET", "/api/spending")).spending.length, 1);
+  const { key } = await call("POST", `/api/alert-key${q}`);
+  await call("POST", "/api/alerts", "하나카드 승인 9,000원 12/30 23:58 GS25", "", { authorization: `Bearer ${key}` });
+  assert.equal((await call("GET", `/api/spending${q}`)).spending[0].name, "GS25");
+  await call("PUT", "/api/budgets/main", { name: "Home" });
+  assert.deepEqual((await call("GET", "/api/budgets")).budgets.map((b) => b.name), ["Home", "Trip"]);
+  assert.equal((await call("GET", "/api/budget")).currentBalance, 1000);
+  assert.equal((await call("DELETE", "/api/budgets/main")).status, 400);
+  assert.equal((await call("DELETE", `/api/budgets/${budget.id}`)).status, 200);
+  const after = await call("GET", "/api/spending");
+  assert.deepEqual([after.spending.length, after.budgets.length, after.alertKey.budgetId], [1, 1, "main"]);
 });

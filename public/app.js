@@ -9,6 +9,8 @@ import { matchBills } from "./matching.js";
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 
+let budgets = [{ id: "main", name: "My budget" }]; // every budget on the account
+let budgetId = remembered("paydayBudget") || "main"; // the one on screen
 let budget = cleanBudget({});
 let spending = [];
 let unread = [];
@@ -67,6 +69,8 @@ const moneyInput = (name, value, extra = "") => `<input name="${name}" data-mone
 const currencySelect = (name, value) => `<select name="${name}" aria-label="Currency">${options(CURRENCIES.map(([c]) => [c, c]), value)}</select>`;
 
 // ---------- talking to the server ----------
+// Budget and spending requests say which budget they're about.
+const at = (path, id = budgetId) => (id === "main" ? path : `${path}?budget=${encodeURIComponent(id)}`);
 async function api(path, method = "GET", body) {
   if (demo) return demoApi(path, method, body);
   const send = () => fetch(path, {
@@ -87,7 +91,16 @@ async function api(path, method = "GET", body) {
   return data;
 }
 // The sample budget lives only in this tab, so visitors never see each other's changes.
-function demoApi(path, method, body) {
+function demoApi(fullPath, method, body) {
+  const path = fullPath.split("?")[0];
+  if (path === "/api/budgets" && method === "POST") {
+    const made = { id: newId(), name: body.name };
+    demo[made.id] = { budget: cleanBudget({}), spending: [] };
+    budgets = [...budgets, made];
+    return { budget: made };
+  }
+  if (path === "/api/budget" && method === "PUT") { demo[new URLSearchParams(fullPath.split("?")[1]).get("budget") || "main"].budget = cleanBudget(body); return { ok: true }; }
+  if (body?.moveTo && body.moveTo !== budgetId) demo[body.moveTo].spending = [body, ...demo[body.moveTo].spending].sort((a, b) => b.spentAt.localeCompare(a.spentAt));
   if (path === "/api/spending" && method === "POST") return { item: { ...body, id: newId(), source: "typed" }, balanceSetAt: budget.balanceSetAt };
   if (path === "/api/alert-key") throw new Error("Create an account to connect a phone.");
   return { ok: true };
@@ -110,7 +123,7 @@ async function sendSave() {
   saving = true;
   dirty = false;
   try {
-    await api("/api/budget", "PUT", budget);
+    await api(at("/api/budget"), "PUT", budget);
     status(dirty ? "Saving…" : "Saved");
     showError("");
   } catch (error) {
@@ -134,7 +147,7 @@ document.addEventListener("visibilitychange", () => {
     if (!dirty || demo) return;
     clearTimeout(saveTimer);
     dirty = false;
-    fetch("/api/budget", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(budget), keepalive: true }).catch(() => { dirty = true; });
+    fetch(at("/api/budget"), { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(budget), keepalive: true }).catch(() => { dirty = true; });
   } else if (!$("#app").hidden && !demo && !dirty && !saving && !$("#sheet").open && !isTyping()) {
     load().catch(() => {}); // pick up card alerts and changes from other devices
   }
@@ -142,12 +155,52 @@ document.addEventListener("visibilitychange", () => {
 const isTyping = () => document.activeElement?.matches?.("input, textarea, select");
 
 async function load() {
-  const [b, s] = await Promise.all([api("/api/budget"), api("/api/spending")]);
+  const id = budgetId;
+  let b, s;
+  try {
+    [b, s] = await Promise.all([api(at("/api/budget", id)), api(at("/api/spending", id))]);
+  } catch (error) {
+    if (error.status !== 404 || id === "main") throw error;
+    budgetId = "main"; // deleted on another device: fall back to the first one
+    remember("paydayBudget", budgetId);
+    return load();
+  }
+  if (id !== budgetId) return; // switched while this was loading, so it's out of date
+  budgets = s.budgets;
   budget = cleanBudget({ ...b, balanceSetAt: s.balanceSetAt || b.balanceSetAt });
   spending = s.spending;
   unread = s.unread;
   alertKey = s.alertKey;
   render();
+}
+// Opens another budget. Anything unsaved in this one is sent first.
+async function openBudget(id) {
+  if (id === budgetId) return true;
+  const from = budgetId;
+  if (demo) {
+    demo[from] = { budget, spending };
+    ({ budget, spending } = demo[id]);
+  } else {
+    clearTimeout(saveTimer);
+    while (saving) await new Promise((done) => setTimeout(done, 50));
+    if (dirty) await sendSave();
+    if (dirty) { toast("Your last change hasn't saved yet. Check your connection and try again."); return false; }
+  }
+  budgetId = id;
+  month = "";
+  showAllSpending = false;
+  openCategories.clear();
+  if (demo) { render(); return true; }
+  try {
+    await load();
+    remember("paydayBudget", budgetId);
+    status("");
+    return true;
+  } catch (error) {
+    budgetId = from;
+    showError(error.message);
+    return false;
+  }
 }
 async function loadRates() {
   try {
@@ -197,6 +250,7 @@ function draw() {
   $$("[data-screen]").forEach((b) => (b.dataset.screen === screen ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current")));
   for (const name of ["today", "spending", "bills", "next", "settings"]) $(`#screen-${name}`).hidden = name !== screen;
   $("#demo-note").hidden = !demo;
+  $("#budget-switch span").textContent = budgets.find((b) => b.id === budgetId)?.name || "My budget";
   ({ today: renderToday, spending: renderSpending, bills: renderBills, next: renderNext, settings: renderSettings })[screen]();
 }
 function go(next) {
@@ -363,7 +417,7 @@ document.addEventListener("toggle", (e) => {
   if (id) openCategories[e.target.open ? "add" : "delete"](id);
 }, true);
 async function updateSpend(next) {
-  await api(`/api/spending/${next.id}`, "PUT", next);
+  await api(at(`/api/spending/${next.id}`), "PUT", next);
   spending = spending.map((s) => (s.id === next.id ? next : s)).sort((a, b) => b.spentAt.localeCompare(a.spentAt));
   render();
 }
@@ -551,6 +605,7 @@ function renderSettings() {
       ${freshKey ? `<p><strong>Your phone key.</strong> Copy it now. It won't be shown again.</p><p class="key" id="key">Bearer ${esc(freshKey)}</p><div class="actions"><button class="primary" data-act="copy-key">Copy key</button></div>`
         : alertKey ? `<p class="soft">${alertKey.lastUsedAt ? `Last alert received ${new Date(alertKey.lastUsedAt).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}.` : "Key made. No alerts received yet."}</p>` : ""}
       <div class="actions">${freshKey ? "" : `<button class="${alertKey ? "secondary" : "primary"}" data-act="make-key">${alertKey ? "Make a new key" : "Connect a phone"}</button>`}${alertKey ? `<button class="link danger" data-act="drop-key">Disconnect phones</button>` : ""}</div>
+      ${alertKey && budgets.length > 1 ? field("Add alerts to", `<select id="alert-budget">${options(budgets.map((b) => [b.id, b.name]), alertKey.budgetId)}</select>`, "You can move a purchase to another budget by tapping it.") : ""}
       <details><summary>Set up Android</summary><ol class="steps">
         <li>Install MacroDroid and add a macro.</li>
         <li>For the trigger, choose Notification received, then your Hana card app.</li>
@@ -662,7 +717,7 @@ function setBalance(amount, paidIds = []) {
 // ---------- spending ----------
 async function addSpend(data, message) {
   try {
-    const { item, balanceSetAt } = await api("/api/spending", "POST", { ...data, now: nowText() });
+    const { item, balanceSetAt } = await api(at("/api/spending"), "POST", { ...data, now: nowText() });
     spending = [item, ...spending].sort((a, b) => b.spentAt.localeCompare(a.spentAt));
     if (balanceSetAt) budget.balanceSetAt = balanceSetAt;
     newest = item.id;
@@ -678,7 +733,7 @@ async function addSpend(data, message) {
 async function removeSpend(id, quiet) {
   const item = spending.find((s) => s.id === id);
   try {
-    await api(`/api/spending/${id}`, "DELETE");
+    await api(at(`/api/spending/${id}`), "DELETE");
     spending = spending.filter((s) => s.id !== id);
     render();
     if (!quiet) toast("Spending deleted", () => addSpend(item, "Put back"));
@@ -698,6 +753,7 @@ function editSpend(id) {
     ${field("Category", `<select name="category">${options([["", autoName ? `Automatic (${autoName})` : "Not sorted"], ...categories(budget, "expense").map((c) => [c.id, c.name])], item.category)}</select>`, item.name ? "Your choice is remembered for this shop." : "")}
     ${field("Count it as", `<select name="method">${options(Object.entries(METHOD_LABEL), matched ? "bill" : item.method)}</select>`, matched ? `Matched to your ${esc(matched.name)} bill, so it isn't counted twice. If that's wrong, choose how you paid.` : "Choose “Already in your bills” if this pays a bill you've listed, so it isn't counted twice.")}
     ${field("Credit card payments", `<select name="installments">${options(Array.from({ length: 24 }, (_, i) => [i + 1, i ? `${i + 1} months` : "All at once"]), item.installments)}</select>`)}
+    ${budgets.length > 1 ? field("Budget", `<select name="budget">${options(budgets.map((b) => [b.id, b.name]), budgetId)}</select>`) : ""}
     ${foot("Save", "Delete")}`, (f) => {
     const next = { ...item, name: f.get("name").trim(), amount: amountOf(f.get("amount")), currency: f.get("currency"), method: f.get("method"), installments: Number(f.get("installments")), category: f.get("category") };
     // Leaving a matched purchase alone keeps the match. Changing it means "this isn't a bill".
@@ -706,9 +762,64 @@ function editSpend(id) {
     if (!f.get("date")) return "Pick a date.";
     const sameMinute = `${f.get("date")}T${f.get("time") || "12:00"}` === item.spentAt.slice(0, 16);
     if (!sameMinute) next.spentAt = `${f.get("date")}T${f.get("time") || "12:00"}:00`;
+    const moveTo = f.get("budget");
+    if (moveTo && moveTo !== budgetId) {
+      // Bill matches and custom categories belong to the old budget, so they don't move with it.
+      const moved = { ...next, billId: "", category: next.category.startsWith("c") ? "" : next.category, method: next.method === "bill" ? "account" : next.method };
+      api(at(`/api/spending/${id}`), "PUT", { ...moved, moveTo }).then(() => {
+        spending = spending.filter((s) => s.id !== id);
+        render();
+        toast(`Moved to ${budgets.find((b) => b.id === moveTo).name}`);
+      }).catch((error) => showError(error.message));
+      return;
+    }
     updateSpend(next).catch((error) => showError(error.message));
   });
   onDelete(() => removeSpend(id));
+}
+
+// ---------- budgets ----------
+function chooseBudget() {
+  openSheet(`<h2>Your budgets</h2><p class="soft">Each has its own balance, payday, bills and spending.</p>
+    <div>${budgets.map((b) => `<div class="budget-row"><button type="button" class="row" data-act="open-budget" data-id="${esc(b.id)}"${b.id === budgetId ? ' aria-current="true"' : ""}><span class="text"><span>${esc(b.name)}</span></span>${b.id === budgetId ? `<span class="soft">Open now</span>` : ""}</button><button type="button" class="link" data-act="edit-budget" data-id="${esc(b.id)}" aria-label="Edit ${esc(b.name)}">Edit</button></div>`).join("")}</div>
+    <div class="sheet-foot"><button type="button" class="secondary" data-sheet="close">Close</button><button type="button" class="primary" data-act="add-budget">Add budget</button></div>`, () => {});
+}
+function addBudget() {
+  openSheet(`<h2>Add budget</h2>
+    ${field("Name", `<input name="name" maxlength="40" placeholder="Holiday, shared home, side work…" autofocus />`)}
+    ${field("Start with", `<select name="start">${options([["", "Nothing, set it up fresh"], ["copy", `Payday, bills and settings from ${budgets.find((b) => b.id === budgetId).name}`]], "")}</select>`)}
+    ${foot("Add budget")}`, (f) => {
+    const name = f.get("name").trim();
+    if (!name) return "Give the budget a name.";
+    // The balance isn't copied: it's a different pot of money.
+    const copy = f.get("start") ? { ...budget, currentBalance: 0, balanceSetAt: null, balancePaidIds: [], previewStartingBalance: 0 } : null;
+    return (async () => {
+      const { budget: made } = await api("/api/budgets", "POST", { name });
+      if (copy) await api(at("/api/budget", made.id), "PUT", copy);
+      closeSheet();
+      if (await openBudget(made.id)) { go("today"); toast(`${name} added`); }
+    })();
+  });
+}
+function editBudget(id) {
+  const one = budgets.find((b) => b.id === id);
+  openSheet(`<h2>Edit budget</h2>${field("Name", `<input name="name" maxlength="40" value="${esc(one.name)}" />`)}
+    ${id === "main" ? `<p class="soft">This is your first budget, so it can't be deleted. You can clear it in Settings.</p>` : ""}
+    ${foot("Save", id === "main" ? "" : "Delete")}`, (f) => {
+    const name = f.get("name").trim();
+    if (!name) return "Give the budget a name.";
+    return api(`/api/budgets/${id}`, "PUT", { name }).then(() => { one.name = name; closeSheet(); render(); });
+  });
+  // There's no undo for this, so it asks first.
+  onDelete(() => openSheet(`<h2>Delete ${esc(one.name)}?</h2><p>This deletes its balance, bills and spending. It can't be undone.</p>${foot(`Delete ${esc(one.name)}`)}`, async () => {
+    if (id === budgetId && !(await openBudget("main"))) return;
+    await api(`/api/budgets/${id}`, "DELETE");
+    budgets = budgets.filter((b) => b.id !== id);
+    if (alertKey?.budgetId === id) alertKey.budgetId = "main";
+    closeSheet();
+    render();
+    toast(`${one.name} deleted`);
+  }));
 }
 
 // ---------- groups and categories ----------
@@ -843,6 +954,10 @@ const actions = {
   "add-next-bill": () => editItem("previewExpenses"),
   "edit-next-bill": (id) => editItem("previewExpenses", id),
   "use-leftover": () => { budget.previewStartingBalance = calc.round2(Math.max(0, calc.calculate(budget, counted, rates, today()).leftover)); save(); },
+  budgets: chooseBudget,
+  "open-budget": async (id) => { closeSheet(); if (await openBudget(id)) scrollTo(0, 0); },
+  "add-budget": addBudget,
+  "edit-budget": (id) => editBudget(id),
   groups: editGroups,
   "group-row": () => { const l = $("#sheet [data-edit-list]"); l.insertAdjacentHTML("beforeend", groupRow({ id: `g_${newId().slice(0, 13)}`, name: "" })); $("input", l.lastElementChild).focus(); },
   "drop-row": (id, el) => el.closest(".edit-row").remove(),
@@ -859,7 +974,7 @@ const actions = {
   },
   "make-key": async () => {
     if (alertKey && !confirmSheet("make-key", "Make a new key?", "Phones using the old key will stop sending alerts until you update them.", "Make new key")) return;
-    try { freshKey = (await api("/api/alert-key", "POST")).key; alertKey = { createdAt: new Date().toISOString(), lastUsedAt: null }; render(); } catch (error) { toast(error.message); }
+    try { freshKey = (await api(at("/api/alert-key"), "POST")).key; alertKey = { createdAt: new Date().toISOString(), lastUsedAt: null, budgetId }; render(); } catch (error) { toast(error.message); }
   },
   "copy-key": async () => {
     try { await navigator.clipboard.writeText(`Bearer ${freshKey}`); toast("Key copied"); } catch { getSelection().selectAllChildren($("#key")); toast("Selected. Copy it from here."); }
@@ -890,7 +1005,7 @@ const actions = {
     });
   },
   reset: () => {
-    openSheet(`<h2>Clear your budget?</h2><p>This removes your balance, payday, bills and goals from your account. Download a backup first if you might want them again. Your spending list stays.</p>${foot("Clear budget")}`, () => {
+    openSheet(`<h2>Clear ${esc(budgets.find((b) => b.id === budgetId).name)}?</h2><p>This removes your balance, payday, bills and goals from your account. Download a backup first if you might want them again. Your spending list stays.</p>${foot("Clear budget")}`, () => {
       const before = budget;
       budget = cleanBudget({ balanceSetAt: nowText() });
       save();
@@ -956,6 +1071,12 @@ document.addEventListener("change", (e) => {
     return setTimeout(save); // let Tab move to the next box before redrawing
   }
   if (t.matches("[data-starting]")) { budget.previewStartingBalance = amountOf(t.value); return setTimeout(save); }
+  if (t.id === "alert-budget") {
+    const before = alertKey.budgetId;
+    alertKey.budgetId = t.value;
+    api(at("/api/alert-key", t.value), "PUT").then(() => toast(`Alerts now go to ${budgets.find((b) => b.id === t.value).name}`)).catch((error) => { alertKey.budgetId = before; t.value = before; showError(error.message); });
+    return;
+  }
   if (t.id === "digits") { budget.checkCardDigits = t.value.replace(/\D/g, ""); return setTimeout(save); }
   const form = t.closest("#screen-settings [data-form]");
   if (form && settingsForms[form.dataset.form]) { settingsForms[form.dataset.form](new FormData(form)); setTimeout(save); }
@@ -1065,7 +1186,9 @@ async function submitAuth(f) {
 $("#show-password").onchange = (e) => { $("#auth-form").password.type = e.target.checked ? "text" : "password"; };
 $("#try-demo").onclick = () => {
   demo = sampleData(today());
-  ({ budget, spending } = demo);
+  budgets = [{ id: "main", name: "Everyday" }, { id: "trip", name: "Jeju trip" }];
+  budgetId = "main";
+  ({ budget, spending } = demo.main);
   $("#auth").hidden = true;
   $("#app").hidden = false;
   render();
