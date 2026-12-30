@@ -300,7 +300,6 @@ function renderToday() {
   $("#figures").innerHTML = `
     <div><span class="label">Balance now</span><strong>${cash(r.balanceNow)}</strong><button class="link" data-act="balance">Update balance</button></div>
     <div><span class="label">Bills before payday</span><strong>${cash(billsLeft)}</strong></div>
-    <div><span class="label">Rest of this week</span><strong>${cash(Math.max(0, r.restOfWeek))}</strong></div>
     <div><span class="label">A day from tomorrow</span><strong>${cash(Math.max(0, r.fromTomorrow))}</strong></div>`;
 
   const undated = budget.expenses.filter((b) => !b.dueDate);
@@ -347,6 +346,12 @@ function addedMessage(item) {
   return `Added to ${dayLabel(calc.parseYMD(day)).replace("Yesterday", "yesterday")}.${inBalance ? " Your balance was updated after that, so it stays the same." : ""}`;
 }
 
+// The week runs Sunday to Saturday, but a payday can cut it short.
+function weekEnd(r) {
+  const toSaturday = 6 - today().getDay();
+  if (r.weekDays < toSaturday) return "until payday";
+  return toSaturday ? "through Saturday" : "ends today";
+}
 function heroHtml(r) {
   if (!r.payday) {
     const passed = r.lastPayday && budget.scheduleMode === "manual";
@@ -375,7 +380,7 @@ function heroHtml(r) {
   if (r.laterToday) parts.push(`${cash(r.laterToday)} on your credit card today goes on a bill after payday.`);
   if (budget.dailyTargetEnabled && budget.dailyTarget && !over) {
     const weekly = budget.targetPeriod === "weekly";
-    const have = weekly ? r.restOfWeek : r.perDay;
+    const have = weekly ? r.perDay * 7 : r.perDay; // a whole week, so it means the same on any day
     parts.push(have >= budget.dailyTarget ? `That meets your ${weekly ? "weekly" : "daily"} target of ${cash(budget.dailyTarget)}.` : `That's ${cash(budget.dailyTarget - have)} short of your ${weekly ? "weekly" : "daily"} target.`);
   }
   if (r.missing.length) parts.push(`${esc(r.missing.join(", "))} amounts aren't counted ${ratesFailed ? "because exchange rates didn't load" : "until exchange rates load"}.`);
@@ -388,6 +393,7 @@ function heroHtml(r) {
   }
   return `<h1>${over ? "Over for today by" : "You can spend today"}</h1>
     <div class="hero-number${shown.length > 9 ? " long" : ""}${over ? " over" : ""}">${shown}</div>
+    <div class="hero-week"><span>Left this week</span><strong>${cash(r.leftThisWeek)}</strong><span>${weekEnd(r)}</span></div>
     <p>${parts.join(" ")}</p>${strip(r)}${ask}`;
 }
 

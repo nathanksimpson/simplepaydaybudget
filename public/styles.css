@@ -77,6 +77,8 @@ input[type=checkbox] { width: 20px; height: 20px; margin: 0; accent-color: var(-
 .hero h1 { font-size: 18px; font-weight: 600; font-stretch: 100%; }
 .hero-number { font-size: clamp(52px, 11vw, 104px); font-weight: 800; font-stretch: 112%; line-height: 1.02; letter-spacing: -.02em; font-variant-numeric: tabular-nums; margin: 4px 0 8px; overflow-wrap: anywhere; }
 .hero-number.long { font-size: clamp(38px, 8.5vw, 84px); }
+.hero-week { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; margin: 0 0 12px; color: var(--on-green-soft); }
+.hero-week strong { color: var(--on-green); font-size: 26px; font-weight: 750; font-variant-numeric: tabular-nums; }
 .hero p { color: var(--on-green-soft); max-width: 62ch; }
 .hero p strong { color: var(--on-green); font-weight: 650; }
 .hero .link { color: var(--on-green); }
@@ -129,7 +131,7 @@ input[type=checkbox] { width: 20px; height: 20px; margin: 0; accent-color: var(-
 .cats summary i { grid-column: 1 / -1; display: block; height: 10px; border-radius: 2px; background: var(--cat); }
 .cats details .row:last-child { border-bottom: 0; }
 .quick-amount input { font-weight: 700; font-size: 18px !important; }
-.figures { display: grid; grid-template-columns: repeat(4, 1fr); padding: 18px 0; border-bottom: 1px solid var(--line); }
+.figures { display: grid; grid-template-columns: repeat(3, 1fr); padding: 18px 0; border-bottom: 1px solid var(--line); }
 .figures > div { padding: 0 20px; border-left: 1px solid var(--line); }
 .figures > div:first-child { padding-left: 0; border: 0; }
 .figures dt, .figures .label { font-size: 14px; color: var(--soft); }

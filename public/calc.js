@@ -202,6 +202,7 @@ export function calculate(budget, spending, rates, today, endDate = null) {
   const perDay = days ? (free + spentToday) / days : 0;
   const leftToday = perDay - spentToday;
   const laterPerDay = days > 1 ? free / (days - 1) : 0;
+  // Days still to come this week (Sunday to Saturday), stopping at payday. Today isn't one of them.
   const weekDays = Math.min(Math.max(0, 6 - today.getDay()), Math.max(0, days - 1));
 
   // If your pay is listed and has come in since the balance was set, the new pay period starts by itself.
@@ -216,7 +217,9 @@ export function calculate(budget, spending, rates, today, endDate = null) {
     payday, lastPayday, days, balanceNow, leftover, savings, free, perDay, spentToday, laterToday, leftToday,
     // Tomorrow onwards, if nothing more is spent today.
     fromTomorrow: laterPerDay,
-    restOfWeek: laterPerDay * weekDays,
+    // What's left of today, plus a daily share for each day still to come this week.
+    // If today is overspent, the days to come have already been made smaller to cover it.
+    leftThisWeek: Math.max(0, leftToday >= 0 ? leftToday + perDay * weekDays : laterPerDay * weekDays),
     weekDays,
     upcoming: ahead,
     cardBills: [...bills.values()].sort((a, b) => a.due - b.due),

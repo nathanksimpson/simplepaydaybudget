@@ -101,3 +101,21 @@ test("other income doesn't count as pay", () => {
   const b = base({ currentBalance: 1, balanceSetAt: "2026-12-20T08:00:00", incomes: [{ ...salary, category: "side-hustle" }] });
   assert.equal(calculate(b, [], null, today).balanceIsOld, true);
 });
+
+test("left this week counts today, and spending comes straight off it", () => {
+  // 30 December 2026 is a Wednesday: today plus Thursday, Friday and Saturday. 26 days to payday.
+  const b = base({ currentBalance: 260000, balanceSetAt: "2026-12-30T08:00:00" });
+  assert.equal(calculate(b, [], null, today).leftThisWeek, 40000);
+  assert.equal(calculate(b, [buy(4000, "2026-12-30T12:00:00")], null, today).leftThisWeek, 36000);
+});
+test("going over today shrinks the rest of the week, and it never goes below zero", () => {
+  const b = base({ currentBalance: 260000, balanceSetAt: "2026-12-30T08:00:00" });
+  assert.equal(calculate(b, [buy(35000, "2026-12-30T12:00:00")], null, today).leftThisWeek, 27000); // 225,000 / 25 x 3
+  assert.equal(calculate(b, [buy(300000, "2026-12-30T12:00:00")], null, today).leftThisWeek, 0);
+});
+test("on Saturday the week is just today, and payday cuts a week short", () => {
+  const b = base({ currentBalance: 230000 });
+  assert.equal(calculate(b, [], null, D(2027, 1, 2)).leftThisWeek, 10000);
+  const soon = base({ currentBalance: 20000, scheduleMode: "manual", manualDate: "2027-01-01" });
+  assert.equal(calculate(soon, [], null, today).leftThisWeek, 20000);
+});
