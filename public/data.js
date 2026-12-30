@@ -45,6 +45,10 @@ export const BUILT_IN = {
     ["subscriptions", "Subscriptions", "#4d5fc0"],
     ["debt", "Debt", "#8c3b2a"],
     ["other", "Other", "#6b7f76"],
+    ["eating-out", "Eating out", "#d98324"],
+    ["shopping", "Shopping", "#b0478f"],
+    ["health", "Health", "#2a8f83"],
+    ["fun", "Fun", "#7d6bd1"],
   ],
 };
 export const SWATCHES = ["#be123c", "#c2410c", "#b45309", "#65a30d", "#15803d", "#0d9488", "#0369a1", "#1d4ed8", "#4338ca", "#6d28d9", "#db2777", "#475569"];
@@ -174,7 +178,7 @@ export function sampleData(today) {
   const at = (n, time) => `${ymd(addDays(today, n))}T${time}:00`;
   const on = (n) => ymd(addDays(today, n));
   const bill = (name, amount, n, cat, groupId = "") => ({ id: newId(), name, amount, dueDate: on(n), recurring: "monthly", currency: "KRW", category: cat, groupId });
-  const buy = (name, amount, n, time, method = "account", source = "alert") => ({ id: newId(), name, amount, currency: "KRW", spentAt: at(n, time), method, installments: 1, source });
+  const buy = (name, amount, n, time, method = "account", source = "typed") => ({ id: newId(), name, amount, currency: "KRW", spentAt: at(n, time), method, installments: 1, source });
   return {
     budget: cleanBudget({
       currentBalance: 1640000, displayCurrency: "KRW", balanceSetAt: at(-4, "09:00"),
@@ -188,8 +192,9 @@ export function sampleData(today) {
       previewIncomes: [{ name: "Salary", amount: 2700000, category: "paycheck", currency: "KRW" }],
     }),
     spending: [
-      buy("Paris Baguette", 4800, 0, "00:01"), buy("Emart", 38200, -1, "19:12"), buy("Bus card top-up", 20000, -1, "08:05"),
-      buy("Coupang", 27900, -2, "21:40", "credit"), buy("Kimbap lunch", 7500, -2, "12:31", "account", "typed"), buy("GS25", 3400, -3, "22:10"),
+      buy("Coffee", 4500, 0, "00:01"), buy("Emart", 38200, -1, "19:12", "account", "alert"), buy("Lunch", 9000, -1, "12:20"), buy("Bus card top-up", 20000, -1, "08:05"),
+      buy("Coupang", 27900, -2, "21:40", "credit", "alert"), buy("Lunch", 9000, -2, "12:31"), buy("GS25", 3400, -3, "22:10", "account", "alert"), buy("Coffee", 4500, -3, "08:40"),
+      buy("Hongdae Books", 16500, -3, "18:02", "account", "alert"), buy("Lunch", 9000, -6, "12:25"), buy("Emart", 52100, -33, "18:30", "account", "alert"), buy("Olive Young", 23800, -36, "17:10", "credit", "alert"), buy("Lunch", 9000, -38, "12:30"),
     ],
   };
 }

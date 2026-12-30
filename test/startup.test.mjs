@@ -46,3 +46,19 @@ test("setup that stops halfway finishes on the next try", async () => {
   assert.equal((await worker.fetch(post("/api/register", who), env(db, { fail: (sql) => sql.includes("card_closing_day") }))).status, 500);
   assert.equal((await worker.fetch(post("/api/register", who), env(db))).status, 201);
 });
+test("changing the password checks the old one and logs out other devices", async () => {
+  const db = new DatabaseSync(":memory:");
+  const worker = await freshWorker();
+  const cookie = (r) => r.headers.get("set-cookie").split(";")[0];
+  const phone = cookie(await worker.fetch(post("/api/register", who), env(db)));
+  const laptop = cookie(await worker.fetch(post("/api/login", who), env(db)));
+  const call = (path, session, body) => worker.fetch(new Request(`https://payday.test${path}`, { method: body ? "POST" : "GET", headers: { Cookie: session }, body: body && JSON.stringify(body) }), env(db));
+  assert.equal((await call("/api/password", phone, { current: "wrong-one", next: "newpassword1" })).status, 400);
+  assert.equal((await call("/api/password", phone, { current: who.password, next: "short" })).status, 400);
+  assert.equal((await call("/api/password", "", { current: who.password, next: "newpassword1" })).status, 401);
+  assert.equal((await call("/api/password", phone, { current: who.password, next: "newpassword1" })).status, 200);
+  assert.equal((await call("/api/me", phone)).status, 200);
+  assert.equal((await call("/api/me", laptop)).status, 401);
+  assert.equal((await worker.fetch(post("/api/login", who), env(db))).status, 401);
+  assert.equal((await worker.fetch(post("/api/login", { ...who, password: "newpassword1" }), env(db))).status, 200);
+});

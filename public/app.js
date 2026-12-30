@@ -3,6 +3,7 @@ import * as calc from "./calc.js";
 import { CURRENCIES, SWATCHES, categories, category, cleanBudget, customKey, newId, orderKey, readBackup, sampleData } from "./data.js";
 import { makeSortable } from "./sortable.js";
 import { parseAlert } from "./alerts.js";
+import { makeSorter, monthSummary, repeats } from "./sorting.js";
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -21,6 +22,8 @@ let authMode = "login";
 let method = remembered("paydayMethod") || "account";
 let showAllSpending = false;
 let newest = "";
+let month = ""; // the month shown on the Spending screen, like "2026-12"
+const openCategories = new Set();
 
 // ---------- small helpers ----------
 function remembered(key) {
@@ -183,9 +186,9 @@ function render() {
 }
 function draw() {
   $$("[data-screen]").forEach((b) => (b.dataset.screen === screen ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current")));
-  for (const name of ["today", "bills", "next", "settings"]) $(`#screen-${name}`).hidden = name !== screen;
+  for (const name of ["today", "spending", "bills", "next", "settings"]) $(`#screen-${name}`).hidden = name !== screen;
   $("#demo-note").hidden = !demo;
-  ({ today: renderToday, bills: renderBills, next: renderNext, settings: renderSettings })[screen]();
+  ({ today: renderToday, spending: renderSpending, bills: renderBills, next: renderNext, settings: renderSettings })[screen]();
 }
 function go(next) {
   screen = next;
@@ -221,6 +224,7 @@ function renderToday() {
   if (!started) { $("#unread").innerHTML = ""; return; }
 
   $$("[data-method]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.method === method)));
+  renderQuick();
   const billsLeft = r.upcoming.filter((e) => e.kind !== "income").reduce((s, e) => s + e.amount, 0);
   $("#figures").innerHTML = `
     <div><span class="label">Balance now</span><strong>${cash(r.balanceNow)}</strong><button class="link" data-act="balance">Update balance</button></div>
@@ -233,6 +237,28 @@ function renderToday() {
     : "";
   $("#spending").innerHTML = spendingHtml(r);
   $("#upcoming").innerHTML = upcomingHtml(r);
+}
+
+// The "When" list and the one-tap buttons under the amount box.
+function renderQuick() {
+  const when = $("#quick [name=when]");
+  if (when.dataset.today !== calc.ymd(today())) {
+    when.dataset.today = calc.ymd(today());
+    when.innerHTML = options(Array.from({ length: 7 }, (_, i) => { const d = calc.addDays(today(), -i); return [calc.ymd(d), dayLabel(d)]; }), calc.ymd(today()));
+  }
+  const usual = repeats(spending, calc.ymd(calc.addDays(today(), -90)));
+  $("#repeats").innerHTML = usual.map((u) => `<button type="button" data-act="repeat" data-id="${esc(u.id)}">${esc(u.name)} <strong class="num">${cash(u.amount, u.currency)}</strong></button>`).join("");
+}
+// Purchases for an earlier day are stamped at noon, since the exact time isn't known.
+function chosenTime() {
+  const day = $("#quick [name=when]").value;
+  return !day || day === calc.ymd(today()) ? nowText() : `${day}T12:00:00`;
+}
+function addedMessage(item) {
+  const day = item.spentAt.slice(0, 10);
+  if (day === calc.ymd(today())) return "";
+  const inBalance = item.method === "account" && budget.balanceSetAt && item.spentAt < budget.balanceSetAt;
+  return `Added to ${dayLabel(calc.parseYMD(day)).replace("Yesterday", "yesterday")}.${inBalance ? " Your balance was updated after that, so it stays the same." : ""}`;
 }
 
 function heroHtml(r) {
@@ -273,6 +299,56 @@ function heroHtml(r) {
   return `<h1>${over ? "Over for today by" : "You can spend today"}</h1>
     <div class="hero-number${shown.length > 9 ? " long" : ""}${over ? " over" : ""}">${shown}</div>
     <p>${parts.join(" ")}</p>${strip(r)}${ask}`;
+}
+
+// ---------- spending by category ----------
+const sorter = () => makeSorter(spending, new Set(categories(budget, "expense").map((c) => c.id)));
+const monthOf = (date) => calc.ymd(date).slice(0, 7);
+function renderSpending() {
+  const thisMonth = monthOf(today());
+  month ||= thisMonth;
+  const first = calc.parseYMD(`${month}-01`);
+  const before = new Date(first.getFullYear(), first.getMonth() - 1, 1);
+  const convert = calc.makeConvert(rates, budget.displayCurrency);
+  const sort = sorter();
+  const now = monthSummary(spending, month, sort, convert);
+  // Part-way through a month, compare with the same part of the month before.
+  const last = monthSummary(spending, monthOf(before), sort, convert, month === thisMonth ? today().getDate() : 31);
+  const gap = now.total - last.total;
+  const beforeName = before.toLocaleDateString("en-GB", { month: "long" });
+  const compare = !last.total ? "" : Math.abs(gap) < 1 ? `The same as ${beforeName}.` : `${cash(Math.abs(gap))} ${gap > 0 ? "more" : "less"} than ${beforeName}${month === thisMonth ? " by this day" : ""}.`;
+  const oldest = spending.length ? spending[spending.length - 1].spentAt.slice(0, 7) : thisMonth;
+  const unsorted = now.groups.find((g) => !g.id);
+  const sorted = now.groups.filter((g) => g.id);
+  const biggest = Math.max(...sorted.map((g) => g.amount), 1);
+  const shops = new Map();
+  for (const item of unsorted?.items || []) {
+    const shop = shops.get(item.name) || { item, amount: 0 };
+    shop.amount += convert(item.amount, item.currency) || 0;
+    shops.set(item.name, shop);
+  }
+  $("#screen-spending").innerHTML = `
+    <div class="month-bar"><button class="secondary" data-act="month" data-step="-1" aria-label="Month before"${month <= oldest ? " disabled" : ""}>${CHEVRON}</button><h1>${first.toLocaleDateString("en-GB", { month: "long", ...(first.getFullYear() === today().getFullYear() ? {} : { year: "numeric" }) })}</h1><button class="secondary next" data-act="month" data-step="1" aria-label="Month after"${month >= thisMonth ? " disabled" : ""}>${CHEVRON}</button></div>
+    <p class="month-total num">${cash(now.total)}</p>
+    <p class="soft">${compare || (now.total ? "Bills you've listed aren't included." : "")}</p>
+    ${!now.total ? `<p class="empty">No spending in this month yet. What you add on Today shows up here.</p>` : ""}
+    ${shops.size ? `<section class="sort-box"><h2>Sort ${shops.size === 1 ? "this one" : "these"}</h2><p class="soft">Choose once and Payday remembers it for that shop.</p>
+      ${[...shops.values()].map(({ item, amount }) => `<div class="sort-row"><span class="text"><span>${esc(item.name || "No name")}</span><span class="soft num">${cash(amount)}</span></span><select data-sort="${esc(item.id)}" aria-label="Category for ${esc(item.name || "spending with no name")}"><option value="">Choose</option>${catOptions("expense", "")}</select></div>`).join("")}</section>` : ""}
+    <div class="cats">${sorted.map((g) => {
+      const c = category(budget, "expense", g.id);
+      return `<details data-cat="${esc(g.id)}"${openCategories.has(g.id) ? " open" : ""}><summary style="--cat:${esc(c.color)}"><span class="cat-name">${esc(c.name)}</span><span class="num cat-amount">${cash(g.amount)}</span><i style="width:${Math.max(1, (g.amount / biggest) * 100)}%"></i></summary>
+        ${g.items.map((s) => `<button class="row" data-act="edit-spend" data-id="${esc(s.id)}"><span class="when">${dateLabel(calc.parseYMD(s.spentAt))}</span><span class="text"><span>${esc(s.name || "Spending")}</span></span><span class="amount num">${cash(s.amount, s.currency)}</span></button>`).join("")}</details>`;
+    }).join("")}</div>`;
+}
+const CHEVRON = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>`;
+document.addEventListener("toggle", (e) => {
+  const id = e.target.dataset?.cat;
+  if (id) openCategories[e.target.open ? "add" : "delete"](id);
+}, true);
+async function updateSpend(next) {
+  await api(`/api/spending/${next.id}`, "PUT", next);
+  spending = spending.map((s) => (s.id === next.id ? next : s)).sort((a, b) => b.spentAt.localeCompare(a.spentAt));
+  render();
 }
 
 const METHOD_LABEL = { account: "Check card or cash", credit: "Credit card", bill: "Already in your bills" };
@@ -474,10 +550,10 @@ function renderSettings() {
       <form data-form="try-alert" style="display:grid;gap:10px">${field("Check an alert", `<textarea name="text" placeholder="Paste a Hana payment alert"></textarea>`, "See how Payday reads it before you set up your phone.")}<div class="actions"><button class="secondary">Read this alert</button></div><div id="alert-result" role="status"></div></form>
       ${field("Last 4 digits of your check card (optional)", `<input id="digits" inputmode="numeric" maxlength="4" value="${esc(budget.checkCardDigits)}" style="max-width:140px" />`, "Helps when an alert doesn't say 체크.")}
     </section>
-    <section class="settings-block"><h2>Categories</h2><div class="actions"><button class="secondary" data-act="cats" data-type="expense">Bill categories</button><button class="secondary" data-act="cats" data-type="income">Income categories</button></div></section>
+    <section class="settings-block"><h2>Categories</h2><div class="actions"><button class="secondary" data-act="cats" data-type="expense">Spending and bill categories</button><button class="secondary" data-act="cats" data-type="income">Income categories</button></div></section>
     <section class="settings-block"><h2>Appearance</h2><div class="segment" role="group" aria-label="Appearance">${[["system", "Match device"], ["light", "Light"], ["dark", "Dark"]].map(([v, l]) => `<button type="button" data-theme-pick="${v}" aria-pressed="${v === theme}">${l}</button>`).join("")}</div></section>
     <section class="settings-block"><h2>Backup</h2><div class="actions"><button class="secondary" data-act="export">Download backup</button><button class="secondary" data-act="import">Restore a backup</button><button class="link danger" data-act="reset">Clear my budget</button></div></section>
-    <section class="settings-block"><h2>Account</h2><div class="actions"><span>${demo ? "Sample budget" : esc(email)}</span><button class="secondary" data-act="${demo ? "leave-demo" : "logout"}">${demo ? "Leave sample" : "Log out"}</button></div></section>`;
+    <section class="settings-block"><h2>Account</h2><div class="actions"><span>${demo ? "Sample budget" : esc(email)}</span>${demo ? "" : `<button class="secondary" data-act="password">Change password</button>`}<button class="secondary" data-act="${demo ? "leave-demo" : "logout"}">${demo ? "Leave sample" : "Log out"}</button></div></section>`;
 }
 
 // ---------- sheets (the pop-up forms) ----------
@@ -486,11 +562,17 @@ function openSheet(html, onSubmit) {
   sheet.innerHTML = `<form class="sheet" novalidate>${html}</form>`;
   $("form", sheet).onsubmit = (e) => {
     e.preventDefault();
-    const problem = onSubmit(new FormData(e.target));
-    if (typeof problem === "string") {
+    const show = (problem) => {
       let box = $(".error", sheet);
       if (!box) { box = Object.assign(document.createElement("p"), { className: "error" }); box.setAttribute("role", "alert"); $(".sheet-foot", sheet).before(box); }
       box.textContent = problem;
+    };
+    const result = onSubmit(new FormData(e.target));
+    if (typeof result === "string") show(result);
+    else if (result?.then) { // still checking with the server: keep the form open until it answers
+      const button = $(".primary", sheet);
+      button.disabled = true;
+      result.catch((error) => { show(error.message); button.disabled = false; });
     } else sheet.close();
   };
   // Browsers focus the first box in a pop-up, which would open a phone's keyboard. Focus the title instead.
@@ -589,22 +671,22 @@ async function removeSpend(id, quiet) {
 }
 function editSpend(id) {
   const item = spending.find((s) => s.id === id);
+  const auto = sorter()({ ...item, category: "" });
+  const autoName = auto && category(budget, "expense", auto).name;
   openSheet(`<h2>Edit spending</h2>
     ${field("On what?", `<input name="name" maxlength="80" value="${esc(item.name)}" />`)}
     <div class="pair">${field("Amount", moneyInput("amount", item.amount))}${field("Currency", currencySelect("currency", item.currency))}</div>
     <div class="grid2">${field("Date", `<input type="date" name="date" value="${item.spentAt.slice(0, 10)}" max="${calc.ymd(today())}" />`)}${field("Time", `<input type="time" name="time" value="${item.spentAt.slice(11, 16)}" />`)}</div>
+    ${field("Category", `<select name="category">${options([["", autoName ? `Automatic (${autoName})` : "Not sorted"], ...categories(budget, "expense").map((c) => [c.id, c.name])], item.category)}</select>`, item.name ? "Your choice is remembered for this shop." : "")}
     ${field("Count it as", `<select name="method">${options(Object.entries(METHOD_LABEL), item.method)}</select>`, "Choose “Already in your bills” if this pays a bill you've listed, so it isn't counted twice.")}
     ${field("Credit card payments", `<select name="installments">${options(Array.from({ length: 24 }, (_, i) => [i + 1, i ? `${i + 1} months` : "All at once"]), item.installments)}</select>`)}
     ${foot("Save", "Delete")}`, (f) => {
-    const next = { ...item, name: f.get("name").trim(), amount: amountOf(f.get("amount")), currency: f.get("currency"), method: f.get("method"), installments: Number(f.get("installments")) };
+    const next = { ...item, name: f.get("name").trim(), amount: amountOf(f.get("amount")), currency: f.get("currency"), method: f.get("method"), installments: Number(f.get("installments")), category: f.get("category") };
     if (!next.amount) return "Enter an amount.";
     if (!f.get("date")) return "Pick a date.";
     const sameMinute = `${f.get("date")}T${f.get("time") || "12:00"}` === item.spentAt.slice(0, 16);
     if (!sameMinute) next.spentAt = `${f.get("date")}T${f.get("time") || "12:00"}:00`;
-    api(`/api/spending/${id}`, "PUT", next).then(() => {
-      spending = spending.map((s) => (s.id === id ? next : s)).sort((a, b) => b.spentAt.localeCompare(a.spentAt));
-      render();
-    }).catch((error) => showError(error.message));
+    updateSpend(next).catch((error) => showError(error.message));
   });
   onDelete(() => removeSpend(id));
 }
@@ -625,7 +707,7 @@ function editGroups() {
 const groupRow = (g) => `<div class="edit-row" data-id="${esc(g.id)}">${HANDLE}<input value="${esc(g.name)}" maxlength="32" aria-label="Group name" placeholder="Group name" /><button type="button" class="link danger" data-act="drop-row">Delete</button></div>`;
 
 function editCategories(type) {
-  openSheet(`<h2>${type === "income" ? "Income" : "Bill"} categories</h2><p class="soft">Drag to change the order in menus. You can edit the ones you've added.</p>
+  openSheet(`<h2>${type === "income" ? "Income" : "Spending and bill"} categories</h2><p class="soft">Drag to change the order in menus. You can edit the ones you've added.</p>
     <div data-edit-list>${categories(budget, type).map((c) => `<div class="edit-row" data-id="${esc(c.id)}">${HANDLE}<span class="dot" style="--cat:${esc(c.color)}"></span><span style="flex:1;padding:8px">${esc(c.name)}</span>${c.custom ? `<button type="button" class="link" data-act="edit-cat" data-type="${type}" data-id="${esc(c.id)}">Edit</button>` : ""}</div>`).join("")}</div>
     <button type="button" class="secondary" data-act="edit-cat" data-type="${type}">Add category</button>
     <div class="sheet-foot"><button class="primary">Done</button></div>`, () => {});
@@ -690,6 +772,30 @@ const actions = {
   balance: editBalance,
   "balance-ok": () => setBalance(budget.currentBalance),
   "edit-spend": (id) => editSpend(id),
+  repeat: async (id, el) => {
+    const u = spending.find((s) => s.id === id);
+    el.disabled = true; // a double tap shouldn't add it twice
+    const item = { amount: u.amount, name: u.name, currency: u.currency, method: u.method, category: "", installments: 1, spentAt: chosenTime() };
+    if (await addSpend(item, addedMessage(item) || `Added ${u.name}, ${cash(u.amount, u.currency)}`)) $("#quick [name=when]").value = calc.ymd(today());
+    el.disabled = false;
+  },
+  month: (id, el) => {
+    const at = calc.parseYMD(`${month}-01`);
+    month = monthOf(new Date(at.getFullYear(), at.getMonth() + Number(el.dataset.step), 1));
+    openCategories.clear();
+    render();
+  },
+  password: () => {
+    openSheet(`<h2>Change password</h2><input type="email" autocomplete="username" value="${esc(email)}" hidden />
+      ${field("Current password", `<input name="current" type="password" autocomplete="current-password" />`)}
+      ${field("New password", `<input name="next" type="password" autocomplete="new-password" />`, "At least 8 characters.")}
+      <label class="check"><input type="checkbox" data-show-both /> Show passwords</label>
+      <p class="soft">Your other devices will be logged out.</p>${foot("Change password")}`, (f) => {
+      if (!f.get("current")) return "Enter your current password.";
+      if (f.get("next").length < 8) return "Use at least 8 characters for your new password.";
+      return api("/api/password", "POST", { current: f.get("current"), next: f.get("next") }).then(() => { closeSheet(); toast("Password changed"); });
+    });
+  },
   "all-spending": () => { showAllSpending = true; render(); },
   "go-alerts": () => { go("settings"); $("#alerts").scrollIntoView(); },
   "add-bill": () => editItem("expenses"),
@@ -800,6 +906,12 @@ document.addEventListener("input", (e) => {
 document.addEventListener("change", (e) => {
   const t = e.target;
   if (t.matches("[data-check], [data-check-all]")) return applyChecks(t);
+  if (t.matches("[data-show-both]")) return $$("#sheet [name=current], #sheet [name=next]").forEach((i) => { i.type = t.checked ? "text" : "password"; });
+  if (t.dataset.sort) {
+    const item = spending.find((s) => s.id === t.dataset.sort);
+    updateSpend({ ...item, category: t.value }).then(() => toast(`${item.name || "Spending"} is now in ${category(budget, "expense", t.value).name}`, () => updateSpend({ ...item, category: "" }))).catch((error) => { t.value = ""; showError(error.message); });
+    return;
+  }
   if (t.dataset.override) {
     const bill = budget.expenses.find((b) => b.id === t.dataset.override);
     const amount = amountOf(t.value);
@@ -847,7 +959,8 @@ document.addEventListener("submit", async (e) => {
     if (!amount) return form.amount.focus();
     const button = $(".primary", form);
     button.disabled = true;
-    const ok = await addSpend({ amount, name: f.get("name"), method, currency: budget.displayCurrency, installments: 1, spentAt: nowText() });
+    const item = { amount, name: f.get("name"), method, category: "", currency: budget.displayCurrency, installments: 1, spentAt: chosenTime() };
+    const ok = await addSpend(item, addedMessage(item));
     button.disabled = false;
     if (ok) form.reset();
   } else if (form.dataset.form === "setup") {

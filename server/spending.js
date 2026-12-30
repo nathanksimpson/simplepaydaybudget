@@ -69,6 +69,7 @@ const toRow = (row) => ({
   method: row.method,
   installments: row.installments,
   source: row.source,
+  category: row.category || "",
 });
 
 function cleanSpend(raw, currencies) {
@@ -83,6 +84,7 @@ function cleanSpend(raw, currencies) {
       spentAt: raw.spentAt,
       method: METHODS.includes(raw.method) ? raw.method : "account",
       installments: Math.min(36, Math.max(1, Math.round(Number(raw.installments)) || 1)),
+      category: String(raw.category ?? "").trim().slice(0, 64),
     },
   };
 }
@@ -129,9 +131,9 @@ export async function handleSpending(request, env, user, currencies) {
   if (request.method === "POST" && !id) {
     const newId = crypto.randomUUID();
     await env.DB.prepare(
-      `INSERT INTO spending (id, user_id, name, amount, currency, spent_at, method, installments, source, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'typed', ?)`,
-    ).bind(newId, user.id, data.name, data.amount, data.currency, data.spentAt, data.method, data.installments, new Date().toISOString()).run();
+      `INSERT INTO spending (id, user_id, name, amount, currency, spent_at, method, installments, category, source, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'typed', ?)`,
+    ).bind(newId, user.id, data.name, data.amount, data.currency, data.spentAt, data.method, data.installments, data.category, new Date().toISOString()).run();
     const now = LOCAL_TIME.test(String(raw.now)) ? raw.now : koreaNow();
     await startBalanceClock(env, user.id, data.spentAt, now);
     const budget = await env.DB.prepare("SELECT balance_set_at FROM budgets WHERE user_id = ?").bind(user.id).first();
@@ -139,8 +141,8 @@ export async function handleSpending(request, env, user, currencies) {
   }
   if (request.method === "PUT" && id) {
     const result = await env.DB.prepare(
-      "UPDATE spending SET name = ?, amount = ?, currency = ?, spent_at = ?, method = ?, installments = ? WHERE id = ? AND user_id = ?",
-    ).bind(data.name, data.amount, data.currency, data.spentAt, data.method, data.installments, id, user.id).run();
+      "UPDATE spending SET name = ?, amount = ?, currency = ?, spent_at = ?, method = ?, installments = ?, category = ? WHERE id = ? AND user_id = ?",
+    ).bind(data.name, data.amount, data.currency, data.spentAt, data.method, data.installments, data.category, id, user.id).run();
     if (!result.meta.changes) return reply({ error: "That spending was already deleted." }, 404);
     return reply({ ok: true });
   }

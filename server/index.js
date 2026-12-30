@@ -93,7 +93,11 @@ var EXPENSE_CATEGORIES = [
   "insurance",
   "subscriptions",
   "debt",
-  "other"
+  "other",
+  "eating-out",
+  "shopping",
+  "health",
+  "fun"
 ];
 var RECURRING = ["none", "weekly", "biweekly", "monthly"];
 var SCHEDULE_MODES = ["manual", "recurring"];
@@ -246,6 +250,23 @@ async function handleLogout(request, env) {
   return json({ ok: true }, 200, { "Set-Cookie": cookieHeader("", url, true) });
 }
 __name(handleLogout, "handleLogout");
+// Asks for the current password again, so someone who picks up an unlocked phone can't take the account.
+async function handleChangePassword(request, env, user) {
+  if (user.email === DEMO_EMAIL) return errorJson("The demo password can't be changed.", 403);
+  const body = await request.json().catch(() => null);
+  const current = String(body?.current ?? "");
+  const next = String(body?.next ?? "");
+  if (next.length < 8 || next.length > 200) return errorJson("Use at least 8 characters for your new password.", 400);
+  const row = await env.DB.prepare("SELECT password_hash FROM users WHERE id = ?").bind(user.id).first();
+  if (!row || !await verifyPassword(current, row.password_hash)) return errorJson("That isn't your current password.", 400);
+  const token = await sha256Hex(`${sessionSecret(env, new URL(request.url))}:${readCookie(request)}`);
+  await env.DB.batch([
+    env.DB.prepare("UPDATE users SET password_hash = ? WHERE id = ?").bind(await hashPassword(next), user.id),
+    // Every other device has to log in again with the new password. This one stays logged in.
+    env.DB.prepare("DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?").bind(user.id, token)
+  ]);
+  return json({ ok: true });
+}
 async function handleMe(user) {
   return json({ user });
 }
@@ -1104,7 +1125,7 @@ CREATE INDEX IF NOT EXISTS idx_preview_expenses_user ON preview_expenses(user_id
 var DEMO_EMAIL = "demo@local.test";
 var DEMO_PASSWORD = "payday-demo";
 // Raise this number whenever the tables or columns below change. It makes the setup run once more.
-var SCHEMA_VERSION = "2";
+var SCHEMA_VERSION = "3";
 var databaseReady = false;
 async function applySchema(db) {
   const statements = `${SCHEMA_SQL};${SPENDING_SCHEMA}`.split(";").map((part) => part.trim()).filter(Boolean);
@@ -1126,6 +1147,7 @@ async function applySchema(db) {
   await addColumnIfMissing(db, "budgets", "bill_group_order", "TEXT NOT NULL DEFAULT '[]'");
   await addColumnIfMissing(db, "expenses", "group_id", "TEXT NOT NULL DEFAULT ''");
   await addColumnIfMissing(db, "preview_expenses", "group_id", "TEXT NOT NULL DEFAULT ''");
+  await addColumnIfMissing(db, "spending", "category", "TEXT NOT NULL DEFAULT ''");
   await addColumnIfMissing(db, "budgets", "balance_set_at", "TEXT");
   await addColumnIfMissing(db, "budgets", "balance_paid_ids", "TEXT NOT NULL DEFAULT '[]'");
   await addColumnIfMissing(db, "budgets", "card_payment_day", "INTEGER NOT NULL DEFAULT 0");
@@ -1204,6 +1226,9 @@ var index_default = {
       if (!user) return errorJson("Please log in.", 401);
       if (url.pathname === "/api/me" && request.method === "GET") {
         return handleMe(user);
+      }
+      if (url.pathname === "/api/password" && request.method === "POST") {
+        return handleChangePassword(request, env, user);
       }
       if (url.pathname === "/api/budget" && request.method === "GET") {
         return handleGetBudget(env, user);

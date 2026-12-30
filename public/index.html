@@ -50,8 +50,9 @@
         <p class="brand">Payday</p>
         <nav class="nav" aria-label="Main">
           <button data-screen="today"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V9M9 20V5M14 20v-8M19 20v-5"/></svg>Today</button>
+          <button data-screen="spending"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9h-9z"/><path d="M16 3.9A9 9 0 0 1 20.1 8H16z"/></svg>Spending</button>
           <button data-screen="bills"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6"/></svg>Bills</button>
-          <button data-screen="next"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v14H4zM4 10h16M8 3v4M16 3v4M11 13l3 2.5-3 2.5"/></svg>Next month</button>
+          <button data-screen="next"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v14H4zM4 10h16M8 3v4M16 3v4M11 13l3 2.5-3 2.5"/></svg><span>Next<span class="wide-only"> month</span></span></button>
           <button data-screen="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>Settings</button>
         </nav>
         <p class="save" id="save-status" role="status"></p>
@@ -68,7 +69,9 @@
             <button type="button" data-method="account" aria-pressed="true">Check card or cash</button>
             <button type="button" data-method="credit" aria-pressed="false">Credit card</button>
           </div>
+          <label class="field quick-when"><span class="hidden-label">When</span><select name="when" aria-label="When"></select></label>
           <button class="primary">Add spending</button>
+          <div id="repeats" class="repeats"></div>
         </form>
         <div id="figures" class="figures"></div>
         <div id="unread"></div>
@@ -77,6 +80,7 @@
           <section><h2>Coming out before payday</h2><div id="upcoming"></div></section>
         </div>
       </main>
+      <main id="screen-spending" class="screen narrow" hidden></main>
       <main id="screen-bills" class="screen" hidden></main>
       <main id="screen-next" class="screen" hidden></main>
       <main id="screen-settings" class="screen narrow" hidden></main>
