@@ -1,5 +1,6 @@
 // What the owner of the app can do for other people. Never shows or touches anyone's money.
 import { RETIRED_EMAIL, confirmPassword, easyCode, reply, resetHash } from "./auth.js";
+import { releaseInfo } from "./release.js";
 
 const HOUR = 3600000;
 const now = () => new Date(Date.now()).toISOString();
@@ -17,7 +18,7 @@ export async function handlePeople(request, env, user) {
        FROM users u LEFT JOIN sessions s ON s.user_id = u.id
        WHERE u.email <> ? GROUP BY u.id ORDER BY u.created_at LIMIT 200`,
     ).bind(RETIRED_EMAIL).all();
-    return reply({ people: results.map((p) => ({ id: p.id, email: p.email, joinedAt: p.created_at, seenAt: p.seen_at, twoStep: Boolean(p.two_step), admin: Boolean(p.is_admin) })) });
+    return reply({ release: releaseInfo(env), people: results.map((p) => ({ id: p.id, email: p.email, joinedAt: p.created_at, seenAt: p.seen_at, twoStep: Boolean(p.two_step), admin: Boolean(p.is_admin) })) });
   }
 
   const [id, action = ""] = url.pathname.slice("/api/people/".length).split("/");

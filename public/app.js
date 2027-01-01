@@ -24,6 +24,7 @@ let rates = null;
 let ratesFailed = false;
 let screen = "today";
 let email = "";
+let release = null; // the app's own release number and date. Only the owner is sent it
 let me = {}; // what this account has switched on: twoStep, hasRecovery, admin
 let security = null; // devices and invites, loaded when Settings opens
 let people = null; // everyone with an account, only for the owner of the app
@@ -694,7 +695,7 @@ function renderSettings() {
   const alertKey = keyFor(budgetId);
   const others = budgets.filter((b) => b.id !== budgetId && keyFor(b.id)).map((b) => b.name);
   $("#screen-settings").innerHTML = `
-    <div class="head"><h1>Settings</h1></div>
+    <div class="head"><h1>Settings</h1></div>${releaseHtml()}
     <form class="settings-block" data-form="currency"><h2>Currency</h2>
       ${field("Main currency", `<select name="currency">${options(CURRENCIES, budget.displayCurrency)}</select>`, "Changing this doesn't convert your balance, so check it afterwards.")}
     </form>
@@ -879,11 +880,16 @@ async function loadSecurity() {
   try {
     security = await api("/api/security");
     me = security.user;
-    if (me.admin) people = (await api("/api/people")).people;
+    if (me.admin) ({ people, release } = await api("/api/people"));
     if (screen === "settings") render();
   } catch (error) {
     showError(error.message);
   }
+}
+function releaseHtml() {
+  if (demo || !me.admin || !release) return "";
+  const when = release.updatedAt && new Date(release.updatedAt).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  return `<p class="soft" id="release">Release ${release.number}${when ? `, updated ${when}` : ""}</p>`;
 }
 function ago(time) {
   const minutes = Math.round((Date.now() - new Date(time)) / 60000);

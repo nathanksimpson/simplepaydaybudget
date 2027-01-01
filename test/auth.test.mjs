@@ -185,6 +185,7 @@ async function withFriend(more) {
 test("people: only the owner, only with their password, never on themselves", async () => {
   const { me, friend, id } = await withFriend();
   const list = await me.call("GET", "/api/people");
+  assert.ok(list.release.number >= 13);
   assert.deepEqual(Object.keys(list.people[0]).sort(), ["admin", "email", "id", "joinedAt", "seenAt", "twoStep"], "nothing about money");
   const myId = list.people.find((p) => p.admin).id;
   for (const [m, p] of [["GET", "/api/people"], ["POST", `/api/people/${myId}/reset-link`], ["DELETE", `/api/people/${myId}`]]) {
