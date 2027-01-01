@@ -305,7 +305,7 @@ h2:focus { outline: none; }
 .card-past summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; font-weight: 600; }
 .sheet button.row { color: inherit; font: inherit; }
 #card ~ .ask { margin-bottom: 14px; }
-[data-pay-panel] .check-row .text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#sheet [data-checklist] .check-row .text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 /* Two-step login: only the code, so nothing competes with it and the keyboard has room. */
 .coding .segment, .coding #auth-form > :not(.code-step):not(.error):not(.primary), .coding .auth-panel > .auth-demo:not(.code-links) { display: none; }
 .code-step { display: grid; gap: 10px; }

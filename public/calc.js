@@ -68,6 +68,8 @@ export function paydays(budget, today) {
 export function cardIsSet(budget) {
   return Number(budget.cardPaymentDay) > 0;
 }
+// A bill charged to the card leaves your account with the card bill, not on its own date.
+export const isOnCard = (budget, bill) => bill.paidWith === "credit" && cardIsSet(budget);
 // Which card bill a purchase lands on: find the bill period it falls in, then that period's payment day.
 export function cardDueDate(budget, spentAt, monthsLater = 0) {
   const day = parseYMD(spentAt);
@@ -96,7 +98,8 @@ export const CARD_LATE_DAYS = 7;
 
 // One entry per card bill: what's on it, what your statement says, and what's been paid.
 // Installments put an equal share on each bill. With "today", the bills still to come are always included.
-export function cardBills(budget, spending, convert, today = null) {
+// Listed bills that are paid by card are "expected" until the real charge arrives and replaces them.
+export function cardBills(budget, spending, convert, today = null, until = null) {
   const bills = new Map();
   if (!cardIsSet(budget)) return bills;
   const statements = budget.cardStatements || {};
@@ -105,7 +108,7 @@ export function cardBills(budget, spending, convert, today = null) {
     if (!bills.has(key)) {
       const s = statements[key];
       const typed = s ? convert(s.amount, s.currency) : null;
-      bills.set(key, { key, due, ...cardPeriod(budget, due), statement: typed == null ? null : { amount: typed, at: s.at }, tracked: 0, after: 0, inBills: 0, items: [], payments: [], paid: 0, paidSince: 0, covered: new Set(), settled: false });
+      bills.set(key, { key, due, ...cardPeriod(budget, due), statement: typed == null ? null : { amount: typed, at: s.at }, tracked: 0, after: 0, inBills: 0, items: [], expected: [], toCome: 0, payments: [], paid: 0, paidSince: 0, covered: new Set(), settled: false });
     }
     return bills.get(key);
   };
@@ -125,12 +128,32 @@ export function cardBills(budget, spending, convert, today = null) {
       const bill = get(cardDueDate(budget, item.spentAt, i));
       bill.tracked += share;
       if (bill.statement && item.spentAt > bill.statement.at) bill.after += share;
-      if (item.paidWith) bill.inBills += share; // also one of your listed bills
+      if (item.paidWith && !isOnCard(budget, item.bill)) bill.inBills += share; // also listed on its own date
       bill.items.push({ item, share, part: i + 1 });
     }
   }
+  if (today) {
+    const charged = new Set(spending.filter((s) => s.bill).map((s) => `${s.bill.id}|${s.billDay}`));
+    const mine = (budget.expenses || []).filter((b) => isOnCard(budget, b));
+    const last = cardDueDate(budget, ymd(today));
+    for (let due = nextCardDue(budget, parseYMD(budget.balanceSetAt) || today); mine.length && (due <= last || (until && due < until)); due = nextCardDue(budget, addDays(due, 1))) {
+      const { from, closes } = cardPeriod(budget, due);
+      for (const item of mine) {
+        const share = convert(item.amount, item.currency);
+        if (!share) continue;
+        for (const day of occurrences(item.dueDate, item.recurring, from, addDays(closes, 1))) {
+          if (charged.has(`${item.id}|${ymd(day)}`)) continue;
+          const bill = get(due);
+          // A total you typed already has everything charged before that day in it.
+          if (bill.statement && ymd(day) < bill.statement.at.slice(0, 10)) continue;
+          bill.toCome += share;
+          bill.expected.push({ bill: item, day, share });
+        }
+      }
+    }
+  }
   // The amount you typed wins. Anything bought after you typed it is added on top.
-  for (const bill of bills.values()) bill.amount = bill.statement ? bill.statement.amount + bill.after : bill.tracked;
+  for (const bill of bills.values()) bill.amount = (bill.statement ? bill.statement.amount + bill.after : bill.tracked) + bill.toCome;
 
   const payments = spending.filter((s) => s.method === "cardpay").sort((a, b) => a.spentAt.localeCompare(b.spentAt));
   for (const item of payments) {
@@ -193,8 +216,10 @@ export function calculate(budget, spending, rates, today, endDate = null) {
   const paidSince = new Set();
   const received = new Map(); // what really arrived, for income your alerts show as paid in
   const onCard = new Set(); // listed bills charged to the card: the money leaves with the card bill instead
+  const fromBank = new Set(); // and the other way round: usually on the card, but paid from the account this time
   for (const item of spending) {
     if (item.paidWith === "credit" && cardIsSet(budget)) onCard.add(`${item.bill.id}|${item.billDay}`);
+    if (item.paidWith === "account") fromBank.add(`${item.bill.id}|${item.billDay}`);
     if (item.paidWith !== "account" && item.paidWith !== "deposit") continue;
     if (item.paidWith === "deposit") received.set(`${item.bill.id}|${item.billDay}`, item);
     (!clock || item.spentAt >= clock ? paidSince : paidBefore).add(`${item.bill.id}|${item.billDay}`);
@@ -204,7 +229,9 @@ export function calculate(budget, spending, rates, today, endDate = null) {
   const events = [];
   for (const bill of budget.expenses) {
     for (const day of occurrences(bill.dueDate, bill.recurring, start, until)) {
-      if (alreadyPaid(bill.id, day) || onCard.has(`${bill.id}|${ymd(day)}`)) continue;
+      const key = `${bill.id}|${ymd(day)}`;
+      if (alreadyPaid(bill.id, day) || onCard.has(key)) continue;
+      if (isOnCard(budget, bill) && !fromBank.has(key)) { inMain(bill.amount, bill.currency); continue; } // it's in the card bill below
       events.push({ kind: "bill", id: bill.id, name: bill.name, category: bill.category, day, amount: inMain(bill.amount, bill.currency) });
     }
   }
@@ -215,10 +242,10 @@ export function calculate(budget, spending, rates, today, endDate = null) {
       events.push({ kind: "income", id: income.id, name: income.name, category: income.category, day, amount: inMain((received.get(`${income.id}|${ymd(day)}`) || income).amount, income.currency) });
     }
   }
-  const bills = cardBills(budget, spending, convert, today);
+  const bills = cardBills(budget, spending, convert, today, until);
   for (const bill of bills.values()) {
     if (bill.remaining > 0 && bill.due >= start && bill.due < until && !alreadyPaid("card", bill.due)) {
-      events.push({ kind: "card", id: "card", name: "Card bill", category: "debt", day: bill.due, amount: bill.remaining });
+      events.push({ kind: "card", id: "card", name: "Card bill", category: "debt", card: bill, day: bill.due, amount: bill.remaining });
     }
   }
   events.sort((a, b) => a.day - b.day);
@@ -318,9 +345,15 @@ export function nextMonthAmount(budget, bill) {
   return budget.previewExpenseOverrides[bill.id]?.amount ?? bill.amount;
 }
 // How often something lands in next month. No date but repeating monthly still means once.
-export function timesNextMonth(item, field, today) {
+// With a budget, a bill paid by card lands in the month its card bill is due.
+function timesOnCardBill(budget, item, due) {
+  const { from, closes } = cardPeriod(budget, due);
+  return occurrences(item.dueDate, item.recurring, from, addDays(closes, 1)).length;
+}
+export function timesNextMonth(item, field, today, budget = null) {
   const { start, end } = nextMonth(today);
   if (!item[field]) return item.recurring === "monthly" ? 1 : 0;
+  if (budget && isOnCard(budget, item)) return timesOnCardBill(budget, item, nextCardDue(budget, start));
   return occurrences(item[field], item.recurring, start, end).length;
 }
 export function calculateNextMonth(budget, spending, rates, today) {
@@ -328,7 +361,7 @@ export function calculateNextMonth(budget, spending, rates, today) {
   const convert = makeConvert(rates, budget.displayCurrency);
   const missing = new Set();
   const total = (item, amount, field) => {
-    const value = convert(amount * timesNextMonth(item, field, today), item.currency);
+    const value = convert(amount * timesNextMonth(item, field, today, budget), item.currency);
     if (value == null) missing.add(item.currency);
     return value ?? 0;
   };
@@ -346,11 +379,17 @@ export function calculateNextMonth(budget, spending, rates, today) {
     if (isIncludedNextMonth(budget, bill)) spend(bill.category, total(bill, nextMonthAmount(budget, bill), "dueDate"));
   }
   let card = 0;
-  for (const bill of cardBills(budget, spending, convert, today).values()) {
-    // Listed bills charged to the card are already in next month's bills.
-    if (bill.due >= start && bill.due < end) card += Math.max(0, bill.remaining - bill.inBills);
+  for (const bill of cardBills(budget, spending, convert, today, end).values()) {
+    if (bill.due < start || bill.due >= end) continue;
+    // Bills paid by card are listed one by one above, so this is the rest of the card bill. It goes below
+    // zero when you've paid some early, or the real charges came in lower than listed.
+    const listed = budget.expenses.filter((b) => b.dueDate && isOnCard(budget, b))
+      .reduce((sum, b) => sum + (convert(b.amount * timesOnCardBill(budget, b, bill.due), b.currency) || 0), 0);
+    const rest = bill.remaining - listed;
+    card += rest > 0 ? Math.max(0, rest - bill.inBills) : rest;
   }
-  if (card) spend("debt", card);
+  if (card > 0) spend("debt", card);
+  else out += card;
   const left = income - out;
   const days = daysBetween(start, end);
   return { start, days, income, opening, out, card, left, perDay: left / days, byCategory, missing: [...missing] };

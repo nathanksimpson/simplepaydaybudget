@@ -45,6 +45,11 @@ export async function readExtra(env, userId, id) {
   const row = await env.DB.prepare("SELECT data FROM extra_budgets WHERE id = ? AND user_id = ?").bind(id, userId).first();
   return row ? JSON.parse(row.data) : null;
 }
+// An older copy of the page doesn't say how a bill is paid, so keep what was saved.
+export function keepPaidWith(bills, saved) {
+  const before = new Map((saved || []).map((b) => [b.id, b.paidWith]));
+  for (const bill of bills || []) bill.paidWith ??= before.get(bill.id) || "account";
+}
 export async function writeExtra(env, userId, id, data) {
   const { balancePaidIds, cardClosingSameMonth, quickButtons, hideRepeats, previewLeftover, cardStatements, ...rest } = data;
   const next = { ...rest };
@@ -57,6 +62,7 @@ export async function writeExtra(env, userId, id, data) {
   // json_patch drops keys set to null, so leave those out to keep whatever was saved before.
   for (const key of Object.keys(next)) if (next[key] === null) delete next[key];
   const saved = (await readExtra(env, userId, id)) || {};
+  keepPaidWith(next.expenses, saved.expenses);
   await env.DB.prepare("UPDATE extra_budgets SET data = ?, updated_at = ? WHERE id = ? AND user_id = ?")
     .bind(JSON.stringify({ ...saved, ...next }), new Date().toISOString(), id, userId).run();
 }

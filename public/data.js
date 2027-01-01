@@ -185,7 +185,7 @@ export function cleanBudget(raw, today = new Date()) {
     currency: oneOf(item?.currency, CODES, currency),
   });
   const incomes = (value) => list(value).slice(0, 50).map((i) => ({ ...row(i), payDate: date(i?.payDate), category: text(i?.category, 64) || "paycheck" }));
-  const expenses = (value) => list(value).slice(0, 50).map((i) => ({ ...row(i), dueDate: date(i?.dueDate), category: text(i?.category, 64) || "other" }));
+  const expenses = (value) => list(value).slice(0, 50).map((i) => ({ ...row(i), dueDate: date(i?.dueDate), category: text(i?.category, 64) || "other", paidWith: oneOf(i?.paidWith, ["account", "credit"], "account") }));
   const overrides = {};
   for (const [id, entry] of Object.entries(d.previewExpenseOverrides || {})) overrides[id] = { amount: money(entry?.amount) };
   return oneList({
@@ -268,7 +268,7 @@ export function sampleData(today) {
       expenses: [
         bill("Rent", 550000, 6, "housing"), bill("Maintenance fee", 92000, 6, "utilities"),
         bill("Gas and electric", 61000, 11, "utilities"), bill("Phone", 45000, 3, "utilities"),
-        bill("Health insurance", 78000, 14, "insurance"), bill("Netflix", 13500, 2, "subscriptions"),
+        { ...bill("Health insurance", 78000, 14, "insurance"), paidWith: "credit" }, { ...bill("Netflix", 13500, 2, "subscriptions"), paidWith: "credit" },
       ],
       incomes: [{ name: "Salary", amount: 2700000, payDate: on(19), recurring: "monthly", category: "paycheck", currency: "KRW" }],
       cardPaymentDay: 14, cardClosingDay: 31,

@@ -1,5 +1,5 @@
 import { AUTH_COLUMNS, AUTH_SCHEMA, fromAnotherSite, getSessionUser, handleAccount, handlePublicAuth, withProtection } from "./auth.js";
-import { BUDGETS_SCHEMA, MAIN, findBudget, handleBudgets, readExtra, writeExtra } from "./budgets.js";
+import { BUDGETS_SCHEMA, MAIN, findBudget, handleBudgets, keepPaidWith, readExtra, writeExtra } from "./budgets.js";
 import { handlePeople } from "./people.js";
 import { COPY_OLD_KEYS, TIDY_OLD_ALERTS, SPENDING_SCHEMA, handleAlert, handleAlertKey, handleDismissUnread, handleSpending } from "./spending.js";
 var __defProp = Object.defineProperty;
@@ -208,6 +208,7 @@ async function handlePutBudget(request, env, user, budgetId) {
   }
   const now = (/* @__PURE__ */ new Date()).toISOString();
   const extra = parsed.data;
+  if (extra.expenses.some((b) => !b.paidWith)) keepPaidWith(extra.expenses, (await env.DB.prepare("SELECT id, paid_with AS paidWith FROM expenses WHERE user_id = ?").bind(user.id).all()).results);
   const statements = [
     env.DB.prepare(
       `INSERT INTO budgets (
@@ -323,8 +324,8 @@ async function handlePutBudget(request, env, user, budgetId) {
   parsed.data.expenses.forEach((expense, index) => {
     statements.push(
       env.DB.prepare(
-        `INSERT INTO expenses (id, user_id, name, amount, due_date, category, recurring, currency, group_id, sort_order)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO expenses (id, user_id, name, amount, due_date, category, recurring, currency, group_id, paid_with, sort_order)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).bind(
         expense.id,
         user.id,
@@ -335,6 +336,7 @@ async function handlePutBudget(request, env, user, budgetId) {
         expense.recurring,
         expense.currency,
         expense.groupId || "",
+        expense.paidWith,
         index
       )
     );
@@ -402,7 +404,8 @@ function mapExpense(row, fallback, customs, groupIds) {
     category: asCategory(row.category, EXPENSE_CATEGORIES, customs, "other"),
     recurring: isOneOf(row.recurring, RECURRING) ? row.recurring : "none",
     currency: asCurrency(row.currency, fallback),
-    groupId: groupId && groupIds.has(groupId) ? groupId : ""
+    groupId: groupId && groupIds.has(groupId) ? groupId : "",
+    paidWith: row.paid_with === "credit" ? "credit" : "account"
   };
 }
 __name(mapExpense, "mapExpense");
@@ -575,7 +578,8 @@ function parseExpense(item, fallback, customs, groupIds) {
       category: asCategory(raw.category, EXPENSE_CATEGORIES, customs, "other"),
       recurring: isOneOf(raw.recurring, RECURRING) ? raw.recurring : "none",
       currency: asCurrency(raw.currency, fallback),
-      groupId: groupId && groupIds.has(groupId) ? groupId : ""
+      groupId: groupId && groupIds.has(groupId) ? groupId : "",
+      paidWith: isOneOf(raw.paidWith, ["account", "credit"]) ? raw.paidWith : undefined
     }
   };
 }
@@ -946,7 +950,7 @@ CREATE INDEX IF NOT EXISTS idx_preview_incomes_user ON preview_incomes(user_id);
 CREATE INDEX IF NOT EXISTS idx_preview_expenses_user ON preview_expenses(user_id);
 `;
 // Raise this number whenever the tables or columns below change. It makes the setup run once more.
-var SCHEMA_VERSION = "12";
+var SCHEMA_VERSION = "13";
 var databaseReady = false;
 // Every column added since the first version: table, column, type.
 var ADDED_COLUMNS = [
@@ -964,6 +968,7 @@ var ADDED_COLUMNS = [
   ["budgets", "bill_groups", "TEXT NOT NULL DEFAULT '[]'"],
   ["budgets", "bill_group_order", "TEXT NOT NULL DEFAULT '[]'"],
   ["expenses", "group_id", "TEXT NOT NULL DEFAULT ''"],
+  ["expenses", "paid_with", "TEXT NOT NULL DEFAULT 'account'"], // or 'credit': charged to the credit card
   ["preview_expenses", "group_id", "TEXT NOT NULL DEFAULT ''"],
   ["spending", "category", "TEXT NOT NULL DEFAULT ''"],
   ["budgets", "balance_set_at", "TEXT"],

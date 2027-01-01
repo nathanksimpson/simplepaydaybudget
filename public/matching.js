@@ -26,7 +26,9 @@ export function matchIncomes(list, incomes) {
   const found = new Map(matched.map((s) => [s.id, s]));
   return { list: list.map((s) => found.get(s.id) || s), ask };
 }
-export function matchBills(spending, bills, payday, income = false) {
+// A charge on a bill you pay by card can also be in another currency, or a different amount each month.
+// Once you've said a shop is that bill, the next charge from it is recognised without asking.
+export function matchBills(spending, bills, payday, income = false, convert = null) {
   const taken = new Set(); // one purchase can pay one due date
   const result = new Map();
   const ask = [];
@@ -34,11 +36,27 @@ export function matchBills(spending, bills, payday, income = false) {
     taken.add(`${bill.id}|${ymd(day)}`);
     result.set(item.id, { ...item, method: "bill", paidWith: item.method === "moved" ? "account" : item.method, bill, billDay: ymd(day), auto });
   };
+  const byCard = (item, bill) => !income && item.method === "credit" && bill.paidWith === "credit";
+  const told = new Set(spending.filter((s) => s.billId && s.name).map((s) => `${s.billId}|${squash(s.name)}`));
+  const compare = (item, bill) => {
+    const same = bill.currency === item.currency;
+    const listed = same ? bill.amount : byCard(item, bill) && convert ? convert(bill.amount, bill.currency, item.currency) : null;
+    if (!listed) return null;
+    const known = byCard(item, bill) && told.has(`${bill.id}|${squash(item.name)}`);
+    const close = item.amount > listed * 0.5 && item.amount < listed * 2;
+    return {
+      bill, close, known,
+      name: known || sameName(item.name, bill.name),
+      // Exchange rates and card fees move the amount a little.
+      amount: same ? bill.amount === item.amount : Math.abs(item.amount - listed) <= listed * 0.08,
+      exact: same,
+    };
+  };
   const nearest = (item, bill) => {
     const spent = parseYMD(item.spentAt);
     return occurrences(bill.dueDate, bill.recurring, addDays(spent, -DAYS_APART), addDays(spent, DAYS_APART + 1))
       // A due date after payday belongs to the next pay period, but this money has gone now.
-      .filter((d) => !taken.has(`${bill.id}|${ymd(d)}`) && !(payday && d >= payday))
+      .filter((d) => !taken.has(`${bill.id}|${ymd(d)}`) && !(payday && d >= payday && !byCard(item, bill)))
       .sort((a, b) => Math.abs(daysBetween(spent, a)) - Math.abs(daysBetween(spent, b)))[0];
   };
   const oldestFirst = [...spending].reverse().filter((s) => s.method !== "bill" && s.method !== "cardpay" && (s.method === "deposit") === income && s.billId !== "none" && s.installments <= 1);
@@ -49,12 +67,11 @@ export function matchBills(spending, bills, payday, income = false) {
   }
   for (const item of oldestFirst) {
     if (item.billId || result.has(item.id)) continue;
-    const near = bills.filter((b) => b.currency === item.currency && b.amount > 0)
-      .map((bill) => ({ bill, name: sameName(item.name, bill.name), amount: bill.amount === item.amount, close: item.amount > bill.amount * 0.5 && item.amount < bill.amount * 2 }))
-      .filter((m) => (income ? m.close : m.name || (m.amount && item.source === "alert")))
+    const near = bills.filter((b) => b.amount > 0).map((bill) => compare(item, bill)).filter(Boolean)
+      .filter((m) => (income ? m.close : m.name || (m.amount && m.exact && item.source === "alert")))
       .map((m) => ({ ...m, day: nearest(item, m.bill) }))
       .filter((m) => m.day);
-    const sure = near.find((m) => (m.name || income) && m.amount);
+    const sure = near.find((m) => (m.name || income) && (m.amount || (m.known && m.close)));
     if (sure) { settle(item, sure.bill, sure.day, true); continue; }
     // A shop with a bill's name but a very different price is more likely an ordinary purchase.
     const maybe = near.find((m) => m.amount) || near.find((m) => (m.name || income) && m.close);

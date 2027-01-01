@@ -238,7 +238,7 @@ let counted = [];
 let askBills = [];
 let askIncomes = [];
 function match() {
-  ({ list: counted, ask: askBills } = matchBills(spending, budget.expenses, calc.paydays(budget, today()).next));
+  ({ list: counted, ask: askBills } = matchBills(spending, budget.expenses, calc.paydays(budget, today()).next, false, calc.cardIsSet(budget) ? (amount, from, to) => calc.makeConvert(rates, to)(amount, from) : null));
   ({ list: counted, ask: askIncomes } = matchIncomes(counted, budget.incomes));
 }
 
@@ -381,8 +381,8 @@ function renderToday() {
     ...r.cardBills.filter((b) => b.closes < today() && b.due >= today() && b.amount > 0 && !cardFinal(b) && !b.settled).slice(0, 1).map((b) => `<div class="ask"><p>Your card bill due <strong>${dateLabel(b.due)}</strong> has closed. Payday makes it <strong>${cash(b.remaining)}</strong>${b.paid ? " after what you paid early" : ""}. Does your statement say the same?</p><div class="actions"><button class="primary" data-act="card-ok" data-id="${b.key}">Yes</button><button class="secondary" data-act="card-bill" data-id="${b.key}">No, change it</button></div></div>`),
     ...askIncomes.slice(0, 3).map(({ item, bill }) => `<div class="ask"><p>Was the ${cash(item.amount, item.currency)} from <strong>${esc(item.name)}</strong> your <strong>${esc(bill.name || "Unnamed")}</strong>? It's listed as ${cash(bill.amount, bill.currency)}, so it may be counted twice.</p><div class="actions"><button class="primary" data-act="is-income" data-id="${esc(item.id)}" data-bill="${esc(bill.id)}">Yes, count it once</button><button class="secondary" data-act="not-bill" data-id="${esc(item.id)}">No, it's extra</button></div></div>`),
     ...askBills.slice(0, 3).map(({ item, bill }) => {
-      const same = item.amount === bill.amount;
-      return `<div class="ask"><p>Was <strong>${esc(item.name || "this")}</strong>, ${cash(item.amount, item.currency)}, your <strong>${esc(bill.name || "Unnamed")}</strong> bill?${same ? "" : ` It's listed as ${cash(bill.amount, bill.currency)}.`}</p><div class="actions"><button class="primary" data-act="is-bill" data-id="${esc(item.id)}" data-bill="${esc(bill.id)}">${same ? "Yes" : `Yes, update it to ${cash(item.amount, item.currency)}`}</button><button class="secondary" data-act="not-bill" data-id="${esc(item.id)}">No</button></div></div>`;
+      const same = item.amount === bill.amount || item.currency !== bill.currency; // a charge in another currency doesn't change what's listed
+      return `<div class="ask"><p>Was <strong>${esc(item.name || "this")}</strong>, ${cash(item.amount, item.currency)}, your <strong>${esc(bill.name || "Unnamed")}</strong> bill?${item.amount === bill.amount ? "" : ` It's listed as ${cash(bill.amount, bill.currency)}.`}</p><div class="actions"><button class="primary" data-act="is-bill" data-id="${esc(item.id)}" data-bill="${esc(bill.id)}">${same ? "Yes" : `Yes, update it to ${cash(item.amount, item.currency)}`}</button><button class="secondary" data-act="not-bill" data-id="${esc(item.id)}">No</button></div></div>`;
     }),
   ].join("");
   $("#unread").innerHTML = notes + unreadHtml();
@@ -547,7 +547,7 @@ function upcomingHtml(r) {
   return r.upcoming.map((e) => {
     const cat = e.kind === "card" ? "var(--blue)" : category(budget, e.kind === "income" ? "income" : "expense", e.category).color;
     const tag = e.kind === "card" ? [`button`, ` data-act="card-bill" data-id="${calc.ymd(e.day)}"`] : ["div", ""];
-    return `<${tag[0]} class="row"${tag[1]}><span class="dot" style="--cat:${esc(cat)}"></span><span class="when">${dateLabel(e.day)}</span><span class="text"><span>${esc(e.name || "Unnamed")}</span></span><span class="amount num">${e.kind === "income" ? "+" : ""}${cash(e.amount)}</span></${tag[0]}>`;
+    return `<${tag[0]} class="row"${tag[1]}><span class="dot" style="--cat:${esc(cat)}"></span><span class="when">${dateLabel(e.day)}</span><span class="text"><span>${esc(e.name || "Unnamed")}</span>${e.card ? `<span class="soft">${cardInside(e.card) || "From your statement"}</span>` : ""}</span><span class="amount num">${e.kind === "income" ? "+" : ""}${cash(e.amount)}</span></${tag[0]}>`;
   }).join("");
 }
 
@@ -555,7 +555,9 @@ function upcomingHtml(r) {
 function billRow(item, act) {
   const dateField = act === "income" ? "payDate" : "dueDate";
   const next = item.recurring === "none" ? calc.parseYMD(item[dateField]) : calc.nextOccurrence(item[dateField], item.recurring, today());
-  const when = next ? `${repeatLabel(item.recurring)}, ${item.recurring === "none" ? "" : "next "}${dateLabel(next)}` : "No date, so it isn't counted yet";
+  const byCard = act === "bill" && item.paidWith === "credit";
+  const card = !byCard || !next ? "" : calc.cardIsSet(budget) ? `, on the card bill due ${dateLabel(calc.cardDueDate(budget, calc.ymd(next)))}` : ", by credit card";
+  const when = next ? `${repeatLabel(item.recurring)}, ${item.recurring === "none" ? "" : "next "}${dateLabel(next)}${card}` : "No date, so it isn't counted yet";
   return `<div class="bill-row" data-id="${esc(item.id)}">${HANDLE}<button class="row" data-act="edit-${act}" data-id="${esc(item.id)}"><span class="text"><span>${esc(item.name || "Unnamed")}</span><span class="soft${next ? "" : " bad-text"}">${when}</span></span><span class="amount num">${item.amount ? cash(item.amount, item.currency) : "No amount"}</span></button></div>`;
 }
 // Income and bills work the same way, so they share this: items under their category, with a total.
@@ -574,14 +576,15 @@ function groupsHtml(items, type) {
 // A total typed after the bill closed is the final one. Before that, more could still be added.
 const cardFinal = (b) => Boolean(b.statement && calc.parseYMD(b.statement.at) > b.closes);
 const cardTotal = (b) => (b.settled ? b.paid : b.remaining);
+const cardInside = (b) => [b.count ? plural(b.count, "purchase") : "", b.expected.length ? `${plural(b.expected.length, "bill")} expected` : ""].filter(Boolean).join(" and ");
 function cardAbout(b) {
   const parts = [];
   if (b.settled) return b.payments.length ? `Paid ${dateLabel(calc.parseYMD(b.payments[b.payments.length - 1].spentAt))}` : "Paid";
   if (b.due < today()) return "Counted as paid on its due date";
   if (b.closes >= today()) parts.push(b.from > today() ? (b.count ? "Installments so far" : "Not started yet") : `Adding up until ${dateLabel(b.closes)}`);
   else parts.push(`Closed ${dateLabel(b.closes)}`);
-  if (b.statement) parts.push(cardFinal(b) ? "from your statement" : "from your card app");
-  else if (b.count) parts.push(plural(b.count, "purchase"));
+  if (b.statement) parts.push(cardFinal(b) ? "from your statement" : "from your card app", ...(b.expected.length ? [`plus ${plural(b.expected.length, "bill")} expected`] : []));
+  else if (cardInside(b)) parts.push(cardInside(b));
   if (b.paid) parts.push(`${cash(b.paid)} paid early`);
   return parts.join(", ");
 }
@@ -590,12 +593,15 @@ function cardHtml(r) {
   const head = (label) => `<div class="head section" id="card"><h1>Credit card</h1><button class="${label === "Set up" ? "primary" : "secondary"}" data-act="card-dates">${label}</button></div>`;
   if (!calc.cardIsSet(budget)) return `${head("Set up")}<p class="empty">Add your card's dates, and what you buy on it adds up into the right bill. Until then, card spending comes off your balance straight away.</p>`;
   const coming = r.cardBills.filter((b) => b.due >= today());
-  const past = r.cardBills.filter((b) => b.due < today() && (b.count || b.statement || b.paid)).reverse().slice(0, 12);
+  const past = r.cardBills.filter((b) => b.due < today() && (b.count || b.expected.length || b.statement || b.paid)).reverse().slice(0, 12);
   // Listing the card bill by hand as well would count it twice.
   const twice = budget.expenses.find((b) => /카드\s*(값|대금|결제|비)?$|(credit|hana|shinhan|samsung|hyundai|lotte|woori|kb|nh|bc)\s*card|card\s*(bill|payment)/i.test((b.name || "").trim()));
+  const byCard = budget.expenses.filter((b) => b.paidWith === "credit").length;
   return `${head("Card dates")}
+    ${budget.expenses.length && !byCard ? `<div class="ask"><p>Are any of your bills charged to this card? Payday can count them when the card bill is due, not on their own dates.</p><div class="actions"><button class="primary" data-act="card-picks">Choose bills</button></div></div>` : ""}
     ${twice ? `<div class="ask"><p>Is <strong>${esc(twice.name)}</strong> in your bills this same card? Payday adds your card bill for you, so it would be counted twice.</p><div class="actions"><button class="secondary" data-act="edit-bill" data-id="${esc(twice.id)}">Open that bill</button></div></div>` : ""}
     <div class="panel">${coming.map(cardRow).join("")}</div>
+    ${byCard ? `<div class="actions" style="margin-top:12px"><button class="secondary" data-act="card-picks">Bills paid by card (${byCard})</button></div>` : ""}
     ${past.length ? `<details class="card-past"><summary>Past card bills</summary><div class="panel">${past.map(cardRow).join("")}</div></details>` : ""}`;
 }
 
@@ -620,11 +626,11 @@ function renderNext() {
     .map((c) => `<span>${esc(c.name)}</span><i style="--cat:${esc(c.color)};width:${(r.byCategory.get(c.id) / biggest) * 100}%"></i><span class="num">${cash(r.byCategory.get(c.id))}</span>`).join("");
   const known = categories(budget, "expense");
   const checks = known.map((g) => {
-    const mine = budget.expenses.filter((b) => calc.timesNextMonth(b, "dueDate", today()) && (known.some((c) => c.id === b.category) ? b.category : "other") === g.id);
+    const mine = budget.expenses.filter((b) => calc.timesNextMonth(b, "dueDate", today(), budget) && (known.some((c) => c.id === b.category) ? b.category : "other") === g.id);
     if (!mine.length) return "";
     return `<div class="day"><span>${esc(g.name)}</span></div>${mine.map((b) => {
       const on = calc.isIncludedNextMonth(budget, b);
-      return `<div class="check-row${on ? "" : " off"}"><label><input type="checkbox" data-check="${esc(b.id)}"${on ? " checked" : ""} /><span class="dot" style="--cat:${esc(category(budget, "expense", b.category).color)}"></span><span class="text">${esc(b.name || "Unnamed")}</span></label><input class="amount-input" data-money data-override="${esc(b.id)}" inputmode="decimal" aria-label="${esc(b.name)} amount in ${month}" value="${grouped(calc.nextMonthAmount(budget, b))}" /></div>`;
+      return `<div class="check-row${on ? "" : " off"}"><label><input type="checkbox" data-check="${esc(b.id)}"${on ? " checked" : ""} /><span class="dot" style="--cat:${esc(category(budget, "expense", b.category).color)}"></span><span class="text"><span>${esc(b.name || "Unnamed")}</span>${b.dueDate && calc.isOnCard(budget, b) ? `<span class="soft">On your card bill</span>` : ""}</span></label><input class="amount-input" data-money data-override="${esc(b.id)}" inputmode="decimal" aria-label="${esc(b.name)} amount in ${month}" value="${grouped(calc.nextMonthAmount(budget, b))}" /></div>`;
     }).join("")}`;
   }).join("");
   const arriving = budget.incomes.map((i) => ({ ...i, times: calc.timesNextMonth(i, "payDate", today()) })).filter((i) => i.times && i.amount);
@@ -647,7 +653,7 @@ function renderNext() {
       <section>
         <div class="head"><h2>Bills to include</h2></div>
         <div class="panel" data-checklist>${checks ? `<div class="check-row"><label><input type="checkbox" data-check-all /> <span class="soft">All bills</span></label></div>${checks}` : `<p class="empty">Bills you add will show here.</p>`}
-        ${r.card ? `<div class="row"><span class="dot" style="--cat:var(--blue)"></span><span class="text"><span>Credit card bill so far</span></span><span class="amount num">${cash(r.card)}</span></div>` : ""}</div>
+        ${Math.abs(r.card) >= 0.01 ? `<div class="row"><span class="dot" style="--cat:var(--blue)"></span><span class="text"><span>${r.card < 0 ? "Card bills already paid, or lower than listed" : budget.expenses.some((b) => calc.isOnCard(budget, b)) ? "Everything else on your card bill so far" : "Credit card bill so far"}</span></span><span class="amount num">${r.card < 0 ? "−" : ""}${cash(Math.abs(r.card))}</span></div>` : ""}</div>
         ${checks ? `<p class="soft" style="margin-top:8px">Unticking a bill or changing its amount here only affects ${month}.</p>` : ""}
       </section>
     </div>`;
@@ -1072,16 +1078,32 @@ function editItem(listName, id) {
     ${field("Name", `<input name="name" maxlength="80" value="${esc(item.name)}" ${existing ? "" : "autofocus"} />`)}
     <div class="pair">${field("Amount", moneyInput("amount", item.amount))}${field("Currency", currencySelect("currency", item.currency))}</div>
     ${when ? `<div class="grid2">${field(when, `<input type="date" name="date" value="${item[date]}" />`)}${field("Repeats", `<select name="recurring">${options(REPEATS, item.recurring)}</select>`)}</div>` : ""}
+    ${type === "expense" ? field("Paid with", `<select name="paidWith">${options([["account", "Bank account"], ["credit", "Credit card"]], item.paidWith || "account")}</select>`, `<span id="paid-hint"></span>`) : ""}
     ${field("Category", `<select name="category">${catOptions(type, item.category)}</select>`, type === "income" ? "Payday follows your first Paycheck." : "")}
     ${foot(existing ? "Save" : `Add ${noun}`, existing ? "Delete" : "")}`, (f) => {
     const amount = amountOf(f.get("amount"));
     if (!amount && f.get("category") !== "paycheck") return "Enter an amount.";
     if (when && !f.get("date")) return "Pick a date, so Payday knows when to count it.";
     const next = { ...item, name: f.get("name").trim(), amount, currency: f.get("currency"), category: f.get("category") };
+    if (type === "expense") next.paidWith = f.get("paidWith");
     if (when) { next[date] = f.get("date"); next.recurring = f.get("recurring"); }
     budget[listName] = existing ? budget[listName].map((i) => (i.id === item.id ? next : i)) : [...budget[listName], next];
     save();
   });
+  if (type === "expense") {
+    const sheet = $("#sheet");
+    const hint = () => {
+      const typed = $("[name=date]", sheet).value;
+      const next = calc.nextOccurrence(typed, $("[name=recurring]", sheet).value, today()) || calc.parseYMD(typed);
+      $("#paid-hint").textContent = $("[name=paidWith]", sheet).value !== "credit" ? ""
+        : !calc.cardIsSet(budget) ? "Add your card's dates under Credit card, so Payday knows when this is paid. Until then it counts on its own date."
+          : `For Due, use the day your card is charged.${next ? ` The ${dateLabel(next)} charge is paid with the card bill due ${dateLabel(calc.cardDueDate(budget, calc.ymd(next)))}.` : ""}`;
+    };
+    $("[name=paidWith]", sheet).addEventListener("change", hint);
+    $("[name=date]", sheet).addEventListener("input", hint);
+    $("[name=recurring]", sheet).addEventListener("change", hint);
+    hint();
+  }
   onDelete(() => {
     const before = budget[listName];
     budget[listName] = before.filter((i) => i.id !== item.id);
@@ -1192,16 +1214,31 @@ function cardDates() {
     save();
   });
 }
+// Ticks every bill charged to the card in one go.
+function pickCardBills() {
+  openSheet(`<h2>Bills paid by card</h2><p class="soft">Tick the ones charged to your credit card. They'll count when that card bill is due.</p>
+    <div data-checklist><div class="check-row"><label><input type="checkbox" data-check-all /> <span class="soft">All bills</span></label></div>
+    ${budget.expenses.map((b) => `<div class="check-row"><label><input type="checkbox" data-check="${esc(b.id)}"${b.paidWith === "credit" ? " checked" : ""} /><span class="text"><span>${esc(b.name || "Unnamed")}</span><span class="soft">${b.dueDate ? repeatLabel(b.recurring) : "No date yet"}</span></span><span class="num">${cash(b.amount, b.currency)}</span></label></div>`).join("")}</div>
+    ${foot("Save")}`, () => {
+    const before = budget.expenses;
+    const on = new Set($$("#sheet [data-check]:checked").map((x) => x.dataset.check));
+    budget.expenses = before.map((b) => ({ ...b, paidWith: on.has(b.id) ? "credit" : "account" }));
+    save();
+    toast(on.size ? `${plural(on.size, "bill")} moved to your card bills` : "No bills are paid by card", () => { budget.expenses = before; save(); });
+  });
+  syncCheckAll();
+}
 const findCardBill = (key) => calc.calculate(budget, counted, rates, today()).cardBills.find((b) => b.key === key);
 function openCardBill(key) {
   const b = findCardBill(key);
   if (!b) return;
   const closed = b.closes < today();
   const typed = budget.cardStatements[key];
-  const gap = b.statement ? b.amount + (b.paid - b.paidSince) - b.tracked : 0;
+  const gap = b.statement ? b.amount - b.toCome + (b.paid - b.paidSince) - b.tracked : 0;
   const lines = [["Purchases in Payday", b.tracked]];
   if (b.statement) lines.push([cardFinal(b) ? "Your statement" : `Your card app, ${dateLabel(calc.parseYMD(typed.at))}`, b.statement.amount]);
   if (b.after) lines.push(["Bought since then", b.after]);
+  if (b.toCome) lines.push(["Bills expected", b.toCome]);
   if (b.paidSince && !b.settled) lines.push([b.statement ? "Paid since then" : "Paid early", -b.paidSince]);
   const note = !b.statement || Math.abs(gap) < 1 ? "" : gap > 0
     ? `${cash(gap)} of this isn't in Payday's list. It could be something bought before you started, a fee, or a missed alert.`
@@ -1214,6 +1251,7 @@ function openCardBill(key) {
     ${b.settled ? "" : `<button type="button" class="secondary" data-act="card-pay" data-id="${key}">${closed ? "Mark as paid" : "I paid some early"}</button>`}
     ${b.payments.map((p) => `<button type="button" class="row" data-act="edit-spend" data-id="${esc(p.id)}"><span class="text"><span>Payment</span><span class="soft">${dayLabel(calc.parseYMD(p.spentAt))}${p.covers?.length ? `, for ${plural(p.covers.length, "purchase")}` : ""}${p.source === "alert" ? ", from an alert" : ""}</span></span><span class="amount num">${cash(p.amount, p.currency)}</span></button>`).join("")}
     ${items.length ? `<h3 style="margin-top:18px">Purchases</h3>${items.map(({ item, share, part }) => `<button type="button" class="row" data-act="edit-spend" data-id="${esc(item.id)}"><span class="text"><span>${esc(item.name || "Spending")}</span><span class="soft">${[dayLabel(calc.parseYMD(item.spentAt)), item.installments > 1 ? `payment ${part} of ${item.installments}` : "", item.bill ? `your ${esc(item.bill.name)} bill` : "", b.covered.has(item.id) ? "paid early" : ""].filter(Boolean).join(", ")}</span></span><span class="amount num">${cash(share)}</span></button>`).join("")}` : ""}
+    ${b.expected.length ? `<h3 style="margin-top:18px">Bills expected</h3><p class="soft">Each one is swapped for the real charge when your card alert arrives.</p>${[...b.expected].sort((x, y) => x.day - y.day).map(({ bill, day, share }) => `<button type="button" class="row" data-act="edit-bill" data-id="${esc(bill.id)}"><span class="text"><span>${esc(bill.name || "Unnamed")}</span><span class="soft">${dateLabel(day)}${day < today() ? ", no charge seen yet" : ""}</span></span><span class="amount num">${cash(share)}</span></button>`).join("")}` : ""}
     ${b.settled ? `<div class="sheet-foot"><button type="button" class="primary" data-sheet="close">Close</button></div>` : foot("Save")}`, (f) => {
     const amount = amountOf(f.get("amount"));
     if (amount && !(b.statement && typed.amount === amount && cardFinal(b) === closed)) budget.cardStatements[key] = { amount, currency: budget.displayCurrency, at: nowText() };
@@ -1507,7 +1545,7 @@ const actions = {
     const bill = budget.expenses.find((b) => b.id === el.dataset.bill);
     const before = bill.amount;
     updateSpend({ ...item, billId: bill.id }).then(() => {
-      if (item.amount !== before) { bill.amount = item.amount; save(); }
+      if (item.amount !== before && item.currency === bill.currency) { bill.amount = item.amount; save(); }
       toast(`Counted as your ${bill.name} bill`, () => {
         if (bill.amount !== before) { bill.amount = before; save(); }
         updateSpend(item).catch((error) => showError(error.message));
@@ -1523,6 +1561,7 @@ const actions = {
   "card-dates": cardDates,
   "card-bill": (id) => openCardBill(id),
   "card-pay": (id) => payCardBill(id),
+  "card-picks": () => pickCardBills(),
   "card-ok": (id) => { const b = findCardBill(id); budget.cardStatements[id] = { amount: Math.round(b.remaining * 100) / 100, currency: budget.displayCurrency, at: nowText() }; save(); },
   "go-alerts": () => go("setup"),
   "setup-phone": (id) => { remember("paydayPhone", id); render(); },
