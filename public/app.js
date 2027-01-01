@@ -774,8 +774,9 @@ const securityActions = {
     });
   },
   "invite-drop": (id) => api(`/api/invites/${id}`, "DELETE").then(loadSecurity).catch((error) => showError(error.message)),
+  "code-back": () => { codeStep(false); authError(""); $("#auth-form").password.value = ""; $("#auth-form").password.focus(); },
   forgot: () => {
-    openSheet(`<h2>Set a new password</h2><p>You'll need the recovery code you saved from Settings.</p>
+    openSheet(`<h2>${$("#code-step").hidden ? "Set a new password" : "Use your recovery code"}</h2><p>${$("#code-step").hidden ? "You'll need the recovery code you saved from Settings." : "Lost your phone, or removed the app? The recovery code you saved gets you back in. You'll choose a new password too."}</p>
       ${field("Email", `<input name="email" type="email" autocomplete="username" value="${esc($("#auth-form").email.value)}" />`)}
       ${field("Recovery code", `<input name="recovery" autocomplete="off" autocapitalize="characters" spellcheck="false" />`)}
       ${passwordField("next", "New password", "new-password")}
@@ -1371,10 +1372,24 @@ function setAuth(mode) {
   $$("[data-auth]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.auth === mode)));
   $("#auth-submit").textContent = mode === "login" ? "Log in" : "Create account";
   $$("[data-only]").forEach((node) => { node.hidden = node.dataset.only !== mode; });
-  $("#code-field").hidden = true;
-  $("#auth-form").code.value = "";
+  codeStep(false);
   $("#auth-form").password.autocomplete = mode === "login" ? "current-password" : "new-password";
   authError("");
+}
+// Two-step login is a screen of its own. The email and password stay in the form, out of sight,
+// because the server checks all three together.
+function codeStep(on) {
+  const form = $("#auth-form");
+  $("#auth").classList.toggle("coding", on);
+  $("#code-step").hidden = !on;
+  $("#code-links").hidden = !on;
+  form.code.value = "";
+  if (!on) return;
+  form.password.type = "password";
+  $("#show-password").checked = false;
+  $("#code-for").textContent = `Code for ${form.email.value.trim()}`;
+  scrollTo(0, 0);
+  form.code.focus();
 }
 function authError(message) { $("#auth-error").hidden = !message; $("#auth-error").textContent = message; }
 async function submitAuth(f) {
@@ -1383,19 +1398,18 @@ async function submitAuth(f) {
   if (f.get("password").length < 8) return authError(authMode === "login" ? "Enter your password. It has at least 8 characters." : "Use at least 8 characters for your password.");
   const label = button.textContent;
   button.disabled = true;
-  button.textContent = authMode === "login" ? "Logging in…" : "Creating account…";
+  button.textContent = authMode === "login" ? (f.get("code") ? "Checking…" : "Logging in…") : "Creating account…";
   authError("");
   try {
     const { user } = await api(authMode === "login" ? "/api/login" : "/api/register", "POST", { email: f.get("email"), password: f.get("password"), ...(authMode === "login" ? { code: f.get("code") } : { invite: f.get("invite") }) });
     $("#auth-form").reset();
+    codeStep(false);
     history.replaceState(null, "", location.pathname); // an invite link has done its job
     await enter(user);
   } catch (error) {
     if (error.needsCode) {
-      const first = $("#code-field").hidden;
-      $("#code-field").hidden = false;
-      $("#auth-form").code.value = "";
-      $("#auth-form").code.focus();
+      const first = $("#code-step").hidden;
+      codeStep(true);
       if (first) { button.textContent = label; button.disabled = false; return authError(""); }
     }
     authError(error instanceof TypeError ? "Can't reach Payday. Check your connection and try again." : error.message);
@@ -1403,6 +1417,12 @@ async function submitAuth(f) {
   button.textContent = label;
   button.disabled = false;
 }
+// Six digits is a whole code, so there's nothing left to press.
+$("#auth-form").code.oninput = (e) => {
+  const digits = e.target.value.replace(/\D/g, "").slice(0, 6);
+  if (e.target.value !== digits) e.target.value = digits;
+  if (digits.length === 6 && !$("#auth-submit").disabled) $("#auth-form").requestSubmit();
+};
 $("#show-password").onchange = (e) => { $("#auth-form").password.type = e.target.checked ? "text" : "password"; };
 $("#try-demo").onclick = () => {
   demo = sampleData(today());

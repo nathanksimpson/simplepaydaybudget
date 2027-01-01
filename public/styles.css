@@ -304,3 +304,16 @@ h2:focus { outline: none; }
   .hero-number.long { font-size: 34px; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* Two-step login: only the code, so nothing competes with it and the keyboard has room. */
+.coding .segment, .coding #auth-form > :not(.code-step):not(.error):not(.primary), .coding .auth-panel > .auth-demo:not(.code-links) { display: none; }
+.code-step { display: grid; gap: 10px; }
+.code-step h2 { font-size: 26px; }
+.code-step .field { margin-top: 8px; }
+.code-step .field span { overflow-wrap: anywhere; }
+#auth .code-step .field input { min-height: 64px; font-size: 32px; font-weight: 600; letter-spacing: .22em; text-align: center; font-variant-numeric: tabular-nums; }
+.code-links { display: flex; justify-content: space-between; gap: 16px; }
+@media (max-width: 760px) {
+  .coding .auth-pitch { padding-block: 16px; }
+  .coding .auth-pitch > :not(.brand) { display: none; }
+}
