@@ -254,11 +254,11 @@ function render() {
 }
 function draw() {
   match();
-  $$("[data-screen]").forEach((b) => (b.dataset.screen === screen ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current")));
-  for (const name of ["today", "spending", "bills", "next", "settings"]) $(`#screen-${name}`).hidden = name !== screen;
+  $$("[data-screen]").forEach((b) => (b.dataset.screen === (screen === "setup" ? "settings" : screen) ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current")));
+  for (const name of ["today", "spending", "bills", "next", "settings", "setup"]) $(`#screen-${name}`).hidden = name !== screen;
   $("#demo-note").hidden = !demo;
   $("#budget-switch span").textContent = budgets.find((b) => b.id === budgetId)?.name || "My budget";
-  ({ today: renderToday, spending: renderSpending, bills: renderBills, next: renderNext, settings: renderSettings })[screen]();
+  ({ today: renderToday, spending: renderSpending, bills: renderBills, next: renderNext, settings: renderSettings, setup: renderSetup })[screen]();
 }
 function go(next) {
   screen = next;
@@ -621,10 +621,7 @@ function applyChecks(target) {
 // ---------- settings ----------
 function renderSettings() {
   const theme = remembered("paydayTheme") || "system";
-  const address = `${location.origin}/api/alerts`;
   const alertKey = keyFor(budgetId);
-  const freshKey = fresh?.budgetId === budgetId ? fresh.key : "";
-  const here = budgets.find((b) => b.id === budgetId)?.name || "this budget";
   const others = budgets.filter((b) => b.id !== budgetId && keyFor(b.id)).map((b) => b.name);
   $("#screen-settings").innerHTML = `
     <div class="head"><h1>Settings</h1></div>
@@ -639,27 +636,8 @@ function renderSettings() {
     </form>
     <section class="settings-block" id="alerts"><h2>Card alerts</h2>
       <p>Your phone can send each card payment alert here, so spending is added without typing. Deposits and transfers count too. A payment to your card company marks that bill as paid. Security codes, declined payments and moves to your own savings are skipped. Alerts must be in Korean. Banks word them differently, so check one of yours below first.</p>
-      ${budgets.length > 1 ? `<p><strong>Each budget has its own key.</strong> This one adds to ${esc(here)}. To send a bank's alerts to a different budget, open that budget and connect it there.${others.length ? ` Also connected: ${esc(others.join(", "))}.` : ""}</p>` : ""}
-      ${freshKey ? `<p><strong>Your phone key${budgets.length > 1 ? ` for ${esc(here)}` : ""}.</strong> Copy it now. It won't be shown again.</p><p class="key" id="key">Bearer ${esc(freshKey)}</p><div class="actions"><button class="primary" data-act="copy-key">Copy key</button></div>`
-        : alertKey ? `<p class="soft">${alertKey.lastUsedAt ? `Last alert received ${new Date(alertKey.lastUsedAt).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}.` : "Key made. No alerts received yet."}</p>` : ""}
-      <div class="actions">${freshKey ? "" : `<button class="${alertKey ? "secondary" : "primary"}" data-act="make-key">${alertKey ? "Make a new key" : "Connect a phone"}</button>`}${alertKey ? `<button class="link danger" data-act="drop-key">Disconnect phones</button>` : ""}</div>
-      ${alertKey && budgets.length > 1 ? `<p class="soft">You can move a purchase to another budget by tapping it.</p>` : ""}
-      <details><summary>Set up Android</summary><ol class="steps">
-        <li>In your bank or card app, turn on app notifications for card payments, deposits and transfers.</li>
-        <li>Install MacroDroid and add a macro.</li>
-        <li>For the trigger, choose Notification received, then your bank or card app.</li>
-        <li>For the action, choose HTTP request, then POST. Use this address: <span class="key" style="display:block">${esc(address)}</span></li>
-        <li>Add a header named <strong>Authorization</strong> and paste your key as its value.</li>
-        <li>For the body, choose plain text. Insert the notification title, a space, then the notification text from MacroDroid's list. Some banks put the amount in one and the shop in the other.</li></ol></details>
-      <details><summary>Set up iPhone</summary><p class="soft">Needs iOS 27.</p><ol class="steps">
-        <li>In your bank or card app, turn on app notifications for card payments, deposits and transfers.</li>
-        <li>In Shortcuts, make a new shortcut. Under Automation, add the notification trigger.</li>
-        <li>For the app, choose your bank or card app. Leave the filters empty.</li>
-        <li>Add Get Contents of URL with this address: <span class="key" style="display:block">${esc(address)}</span></li>
-        <li>Set the method to POST. Add a header named <strong>Authorization</strong> with your key.</li>
-        <li>Set the body to JSON and add two text fields: <strong>title</strong> for the notification's title and <strong>text</strong> for its body. Some banks put the amount in one and the shop in the other. To pick each one, insert the Notification variable, then tap it.</li>
-        <li>Press play once and allow the connection. Check the automation is switched on.</li></ol>
-        <p class="soft">On an older iPhone, only text messages work. Turn on payment texts with your bank, then use the Message automation and put Shortcut Input in the <strong>text</strong> field.</p></details>
+      <p class="soft">${alertKey ? phoneStatus() : "No phone connected yet."}${others.length ? ` Also connected: ${esc(others.join(", "))}.` : ""}</p>
+      <div class="actions"><button class="${alertKey ? "secondary" : "primary"}" data-screen="setup">${alertKey ? "Phone setup" : "Connect your phone"}</button>${alertKey ? `<button class="link danger" data-act="drop-key">Disconnect phones</button>` : ""}</div>
       <form data-form="try-alert" style="display:grid;gap:10px">${field("Check an alert", `<textarea name="text" placeholder="Paste a payment alert"></textarea>`, "See how Payday reads it before you set up your phone.")}<div class="actions"><button class="secondary">Read this alert</button></div><div id="alert-result" role="status"></div></form>
       ${field("Last 4 digits of your check card (optional)", `<input id="digits" inputmode="numeric" maxlength="4" value="${esc(budget.checkCardDigits)}" style="max-width:140px" />`, "Helps when an alert doesn't say 체크.")}
     </section>
@@ -668,6 +646,161 @@ function renderSettings() {
     ${demo ? "" : securityHtml()}
     <section class="settings-block"><h2>Account</h2><div class="actions"><span>${demo ? "Sample budget" : esc(email)}</span><button class="secondary" data-act="${demo ? "leave-demo" : "logout"}">${demo ? "Leave sample" : "Log out"}</button></div></section>`;
 }
+
+// ---------- connecting a phone ----------
+// A screen of its own, in the order people do it. The prompts let Shortcuts or MacroDroid build most of it.
+const KEY_SPOT = "PASTE-KEY-HERE"; // the key is added by hand afterwards, so it never goes through an AI
+let setupApp = "";
+function iphonePrompt(app, address) {
+  return `When I get a notification from the ${app} app, run automatically without asking me.
+
+Use Get Contents of URL to send the notification to this address:
+${address}
+
+Method: POST
+Header: name "Authorization", value "${KEY_SPOT}"
+Request body: JSON, with exactly two text fields, each holding only one variable:
+- "title" = only the Title of the notification that started this shortcut
+- "text" = only the Body of that same notification
+
+Do not use Shortcut Input anywhere. Do not filter the notifications. Do not show a result or an alert. Do nothing else. Name the shortcut "Send ${app} to Payday".`;
+}
+function androidPrompt(app, address) {
+  return `Create a macro called "Send ${app} to Payday".
+
+Trigger: Notification Received, from the ${app} app only. Any content, no text filter.
+
+Action: HTTP Request
+- Method: POST
+- URL: ${address}
+- Header: name "Authorization", value "${KEY_SPOT}"
+- Content type: text/plain
+- Content body: {not_title} {notification}
+- Do not block the next actions, and do not save the response.
+
+No constraints. No other actions.`;
+}
+const fromAlerts = () => spending.find((x) => x.source === "alert");
+function phoneStatus() {
+  const key = keyFor(budgetId);
+  if (!key) return "Make your key in step 2 first.";
+  const when = (t) => new Date(t).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
+  if (!key.lastUsedAt) return "Nothing has arrived from your phone yet.";
+  return fromAlerts() ? `Working. Last message received ${when(key.lastUsedAt)}.` : `Your phone got through at ${when(key.lastUsedAt)}, but nothing has been added yet.`;
+}
+// Looks for new alerts while this screen is open, without redrawing what you're typing.
+let phoneTimer = 0;
+async function checkPhone(asked) {
+  clearTimeout(phoneTimer);
+  if (demo) return asked && toast("Create an account to connect a phone.");
+  const id = budgetId;
+  try {
+    const s = await api(at("/api/spending"));
+    if (id !== budgetId) return;
+    ({ spending, unread, alertKeys } = s);
+    if (s.balanceSetAt) budget.balanceSetAt = s.balanceSetAt;
+  } catch (error) { if (asked) toast(error.message); }
+  const status = $("#phone-status");
+  if (status && screen === "setup") status.textContent = phoneStatus();
+  if (asked) toast("Checked just now");
+  watchPhone();
+}
+function watchPhone() {
+  clearTimeout(phoneTimer);
+  if (!demo && screen === "setup" && keyFor(budgetId)) phoneTimer = setTimeout(() => (document.hidden ? watchPhone() : checkPhone()), 8000);
+}
+function renderSetup() {
+  const phone = remembered("paydayPhone") || (/Android/i.test(navigator.userAgent) ? "android" : "iphone");
+  const iphone = phone === "iphone";
+  const address = `${location.origin}/api/alerts`;
+  const alertKey = keyFor(budgetId);
+  const freshKey = fresh?.budgetId === budgetId ? fresh.key : "";
+  const here = budgets.find((b) => b.id === budgetId)?.name || "this budget";
+  const step = (n, title, body) => `<section class="settings-block setup-step"><h2><span class="step-number">${n}</span>${title}</h2>${body}</section>`;
+  const list = (items) => `<ul class="steps ticks">${items.map((x) => `<li>${x}</li>`).join("")}</ul>`;
+  const steps = (items) => `<ol class="steps">${items.map((x) => `<li>${x}</li>`).join("")}</ol>`;
+  const make = iphone ? iphonePrompt : androidPrompt;
+  const kakaoTalk = `<p class="ask" id="talk-warning" hidden>KakaoTalk would send Payday your private chats too. Choose the bank's own app instead.</p>`;
+  const key = `<span class="key inline">Bearer pay_…</span>`;
+  $("#screen-setup").innerHTML = `
+    <p><button class="link" data-screen="settings">Back to Settings</button></p>
+    <div class="head"><h1>Connect your phone</h1></div>
+    <p>Your phone passes each bank alert to Payday, so spending is added without typing. You only set it up once for each bank.</p>
+    ${budgets.length > 1 ? `<p class="soft">This connects to <strong>${esc(here)}</strong>. Each budget has its own key, so open a different budget first if this bank belongs there.</p>` : ""}
+    <div class="segment" role="group" aria-label="Your phone">${[["iphone", "iPhone"], ["android", "Android"]].map(([v, l]) => `<button type="button" data-act="setup-phone" data-id="${v}" aria-pressed="${v === phone}">${l}</button>`).join("")}</div>
+    <p class="soft">${iphone ? "You need iOS 27. The prompt in step 3 needs an iPhone 15 Pro or newer. On other iPhones, build it by hand in the same step." : "You need MacroDroid, from the Play Store."} Set up one phone only, or some spending could be counted twice.</p>
+
+    ${step(1, "Turn on your bank's alerts", `<p>In your bank or card app, turn on <strong>app notifications</strong> (앱푸시) for card payments, deposits and transfers.</p><p class="soft">Alerts must be in Korean, and the notification itself has to show the amount. Payday can't read "You have a new message".</p>`)}
+
+    ${step(2, "Copy your key", freshKey
+    ? `<p>It lets your phone add alerts to ${budgets.length > 1 ? esc(here) : "your budget"}, and nothing else. Copy it now, because it won't be shown again.</p><p class="key" id="key">Bearer ${esc(freshKey)}</p><div class="actions"><button class="primary" data-act="copy-key">Copy key</button></div>`
+    : alertKey ? `<p>You made a key on ${new Date(alertKey.createdAt).toLocaleDateString("en-GB", { day: "numeric", month: "long" })}. It can't be shown again. Adding another bank on the same phone? Use the same key: copy it from the ${iphone ? "shortcut" : "macro"} you already have.</p><div class="actions"><button class="secondary" data-act="make-key">Make a new key</button></div>`
+      : `<p>It lets your phone add alerts to ${budgets.length > 1 ? esc(here) : "your budget"}, and nothing else.</p><div class="actions"><button class="primary" data-act="make-key">Make my key</button></div>`)}
+
+    ${step(3, iphone ? "Make the shortcut" : "Make the macro", `
+      ${field("Which app sends the alerts?", `<input id="setup-app" value="${esc(setupApp)}" placeholder="Such as 카카오뱅크" autocomplete="off" maxlength="40" />`, `Use the name under its icon on your ${iphone ? "iPhone" : "phone"}.`)}
+      ${kakaoTalk}
+      <pre class="prompt" id="prompt">${esc(make(setupApp.trim() || "[your bank app]", address))}</pre>
+      <div class="actions"><button class="primary" data-act="copy-prompt">Copy prompt</button></div>
+      ${iphone ? steps([
+    "Open <strong>Shortcuts</strong> and tap the add button. Paste the prompt into the box that asks what you want.",
+    `When it's built, tap the arrow after <strong>api/alerts</strong>. Replace <strong>${KEY_SPOT}</strong> with your whole key: ${key}`,
+  ]) : steps([
+    "Open <strong>MacroDroid</strong> and allow it to read notifications when it asks.",
+    "On its Home tab, open <strong>AI Macro Builder</strong> and paste the prompt. It may use MacroDroid's AI credits. You can also build it by hand below.",
+    `When it's built, open the HTTP Request and replace <strong>${KEY_SPOT}</strong> with your whole key: ${key}`,
+  ])}
+      <details><summary>Build it by hand instead</summary>${iphone ? steps([
+    "In Shortcuts, make a new shortcut and add the trigger for receiving a notification. Choose your bank app and leave the filters empty.",
+    `Add <strong>Get Contents of URL</strong> with this address: <span class="key" style="display:block">${esc(address)}</span>`,
+    "Tap the arrow after the address. Set the method to <strong>POST</strong>.",
+    "Add a header named <strong>Authorization</strong>, with your key as its value.",
+    "Set the request body to <strong>JSON</strong> and add two text fields named <strong>title</strong> and <strong>text</strong>.",
+    "For each one, tap <strong>Select Variable</strong>, choose the <strong>Notification</strong> with the bell, then tap the blue bubble. Pick <strong>Title</strong> for title and <strong>Body</strong> for text.",
+  ]) : steps([
+    "In MacroDroid, tap Add Macro. For the trigger, choose Notification Received, then your bank app, with any content.",
+    `For the action, choose HTTP Request, then <strong>POST</strong>, with this address: <span class="key" style="display:block">${esc(address)}</span>`,
+    "Add a header named <strong>Authorization</strong>, with your key as its value.",
+    `For the content body, choose plain text and type this: <span class="key" style="display:block">{not_title} {notification}</span>`,
+    "Save the macro.",
+  ])}</details>
+      ${iphone ? `<details><summary>Older than iOS 27?</summary><p>Only text messages work. Turn on payment texts with your bank, which may cost a little each month. In Shortcuts, use the <strong>Message</strong> automation, and put <strong>Shortcut Input</strong> in the text field.</p></details>` : ""}`)}
+
+    ${step(4, "Check these before you test", iphone ? `<p>The prompt can get details wrong, so look at each one.</p>${list([
+    "The trigger shows your <strong>bank's app</strong>, not KakaoTalk.",
+    "<strong>title</strong> has one blue bubble, Title. <strong>text</strong> has one blue bubble, Body. Both have a <strong>bell</strong> icon. Delete any extra ones.",
+    "<strong>Authorization</strong> holds your key, including the word Bearer.",
+    "<strong>Automation</strong> is switched on. Tap the arrow next to your bank's name to see it. Do this on the iPhone that gets the alerts, not on an iPad.",
+    "Press play once and allow the connection. It should say your phone and key work.",
+  ])}` : list([
+    "The trigger shows your <strong>bank's app</strong>, not KakaoTalk.",
+    "The content body is exactly <strong>{not_title} {notification}</strong>.",
+    "<strong>Authorization</strong> holds your key, including the word Bearer.",
+    "The macro is switched on, and so is MacroDroid itself.",
+    "In Android's settings, MacroDroid's battery use is <strong>Unrestricted</strong>. Otherwise your phone may put it to sleep.",
+  ]))}
+
+    ${step(5, "Try it for real", `<p>Pay for something small, or send ₩1,000 to yourself from another bank. It should show up on Today within a few seconds.</p>
+      <p class="phone-status" id="phone-status" role="status">${phoneStatus()}</p>
+      <div class="actions"><button class="secondary" data-act="check-phone">Check now</button></div>
+      <details><summary>Nothing showed up?</summary>${list([
+    `<strong>"Nothing has arrived":</strong> the ${iphone ? "shortcut" : "macro"} didn't run, or the key is wrong. Did your bank's notification appear? Is the ${iphone ? "automation" : "macro"} switched on?`,
+    `<strong>"Your phone got through, but nothing has been added":</strong> ${iphone ? "the title or text bubble is probably wrong" : "the content body is probably wrong"}. Go back to step 4.`,
+    "<strong>It's waiting on Today:</strong> Payday couldn't find the amount. Add it there by hand.",
+    `<strong>Still stuck:</strong> copy the alert and paste it into <button class="link" data-act="go-check">Check an alert</button> to see how Payday reads it.`,
+    iphone ? "iPhones sometimes skip a notification, so try a second payment before you change anything." : "",
+  ].filter(Boolean))}</details>`)}`;
+  drawPrompt();
+  watchPhone();
+}
+function drawPrompt() {
+  const input = $("#setup-app");
+  const iphone = $('[data-act="setup-phone"][data-id="iphone"]').getAttribute("aria-pressed") === "true";
+  setupApp = input.value;
+  $("#prompt").textContent = (iphone ? iphonePrompt : androidPrompt)(setupApp.trim() || "[your bank app]", `${location.origin}/api/alerts`);
+  $("#talk-warning").hidden = !/카카오톡|카톡|kakao\s*talk/i.test(setupApp);
+}
+document.addEventListener("input", (e) => { if (e.target.id === "setup-app") drawPrompt(); });
 
 // ---------- security ----------
 async function loadSecurity() {
@@ -794,8 +927,9 @@ const securityActions = {
     });
   },
   "invite-drop": (id) => api(`/api/invites/${id}`, "DELETE").then(loadSecurity).catch((error) => showError(error.message)),
+  "code-back": () => { codeStep(false); authError(""); $("#auth-form").password.value = ""; $("#auth-form").password.focus(); },
   forgot: () => {
-    openSheet(`<h2>Set a new password</h2><p>You'll need the recovery code you saved from Settings.</p>
+    openSheet(`<h2>${$("#code-step").hidden ? "Set a new password" : "Use your recovery code"}</h2><p>${$("#code-step").hidden ? "You'll need the recovery code you saved from Settings." : "Lost your phone, or removed the app? The recovery code you saved gets you back in. You'll choose a new password too."}</p>
       ${field("Email", `<input name="email" type="email" autocomplete="username" value="${esc($("#auth-form").email.value)}" />`)}
       ${field("Recovery code", `<input name="recovery" autocomplete="off" autocapitalize="characters" spellcheck="false" />`)}
       ${passwordField("next", "New password", "new-password")}
@@ -1265,11 +1399,15 @@ const actions = {
   "not-bill": (id) => {
     updateSpend({ ...spending.find((s) => s.id === id), billId: "none" }).catch((error) => showError(error.message));
   },
-  "go-alerts": () => { go("settings"); $("#alerts").scrollIntoView(); },
-  "card-dates": cardDates,
-  "card-bill": (id) => openCardBill(id),
-  "card-pay": (id) => payCardBill(id),
-  "card-ok": (id) => { const b = findCardBill(id); budget.cardStatements[id] = { amount: Math.round(b.remaining * 100) / 100, currency: budget.displayCurrency, at: nowText() }; save(); },
+  "go-alerts": () => go("setup"),
+  "setup-phone": (id) => { remember("paydayPhone", id); render(); },
+  "go-check": () => { go("settings"); $("#alerts textarea").scrollIntoView({ block: "center" }); $("#alerts textarea").focus(); },
+  "copy-prompt": async () => {
+    const app = $("#setup-app");
+    if (!app.value.trim()) { app.focus(); return toast("Type your bank app's name first."); }
+    try { await navigator.clipboard.writeText($("#prompt").textContent); toast("Prompt copied"); } catch { getSelection().selectAllChildren($("#prompt")); toast("Selected. Copy it from here."); }
+  },
+  "check-phone": () => checkPhone(true),
   "add-bill": () => editItem("expenses"),
   "edit-bill": (id) => editItem("expenses", id),
   "add-income": () => editItem("incomes"),
@@ -1476,10 +1614,24 @@ function setAuth(mode) {
   $$("[data-auth]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.auth === mode)));
   $("#auth-submit").textContent = mode === "login" ? "Log in" : "Create account";
   $$("[data-only]").forEach((node) => { node.hidden = node.dataset.only !== mode; });
-  $("#code-field").hidden = true;
-  $("#auth-form").code.value = "";
+  codeStep(false);
   $("#auth-form").password.autocomplete = mode === "login" ? "current-password" : "new-password";
   authError("");
+}
+// Two-step login is a screen of its own. The email and password stay in the form, out of sight,
+// because the server checks all three together.
+function codeStep(on) {
+  const form = $("#auth-form");
+  $("#auth").classList.toggle("coding", on);
+  $("#code-step").hidden = !on;
+  $("#code-links").hidden = !on;
+  form.code.value = "";
+  if (!on) return;
+  form.password.type = "password";
+  $("#show-password").checked = false;
+  $("#code-for").textContent = `Code for ${form.email.value.trim()}`;
+  scrollTo(0, 0);
+  form.code.focus();
 }
 function authError(message) { $("#auth-error").hidden = !message; $("#auth-error").textContent = message; }
 async function submitAuth(f) {
@@ -1488,19 +1640,18 @@ async function submitAuth(f) {
   if (f.get("password").length < 8) return authError(authMode === "login" ? "Enter your password. It has at least 8 characters." : "Use at least 8 characters for your password.");
   const label = button.textContent;
   button.disabled = true;
-  button.textContent = authMode === "login" ? "Logging in…" : "Creating account…";
+  button.textContent = authMode === "login" ? (f.get("code") ? "Checking…" : "Logging in…") : "Creating account…";
   authError("");
   try {
     const { user } = await api(authMode === "login" ? "/api/login" : "/api/register", "POST", { email: f.get("email"), password: f.get("password"), ...(authMode === "login" ? { code: f.get("code") } : { invite: f.get("invite") }) });
     $("#auth-form").reset();
+    codeStep(false);
     history.replaceState(null, "", location.pathname); // an invite link has done its job
     await enter(user);
   } catch (error) {
     if (error.needsCode) {
-      const first = $("#code-field").hidden;
-      $("#code-field").hidden = false;
-      $("#auth-form").code.value = "";
-      $("#auth-form").code.focus();
+      const first = $("#code-step").hidden;
+      codeStep(true);
       if (first) { button.textContent = label; button.disabled = false; return authError(""); }
     }
     authError(error instanceof TypeError ? "Can't reach Payday. Check your connection and try again." : error.message);
@@ -1508,6 +1659,12 @@ async function submitAuth(f) {
   button.textContent = label;
   button.disabled = false;
 }
+// Six digits is a whole code, so there's nothing left to press.
+$("#auth-form").code.oninput = (e) => {
+  const digits = e.target.value.replace(/\D/g, "").slice(0, 6);
+  if (e.target.value !== digits) e.target.value = digits;
+  if (digits.length === 6 && !$("#auth-submit").disabled) $("#auth-form").requestSubmit();
+};
 $("#show-password").onchange = (e) => { $("#auth-form").password.type = e.target.checked ? "text" : "password"; };
 $("#try-demo").onclick = () => {
   demo = sampleData(today());

@@ -30,11 +30,16 @@
           <label class="field"><span>Email</span><input name="email" type="email" autocomplete="username" /></label>
           <label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" /></label>
           <label class="field" data-only="register" hidden><span>Invite code</span><input name="invite" autocomplete="off" autocapitalize="characters" spellcheck="false" /><small>Ask the person who told you about Payday.</small></label>
-          <label class="field" id="code-field" hidden><span>Code from your authenticator app</span><input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" /><small>Lost your phone? Use your recovery code below.</small></label>
+          <div id="code-step" class="code-step" hidden>
+            <h2>Enter your code</h2>
+            <p>Open your authenticator app and find the 6-digit code for Payday.</p>
+            <label class="field"><span id="code-for">6-digit code</span><input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" enterkeyhint="go" aria-describedby="auth-error" /></label>
+          </div>
           <label class="check"><input type="checkbox" id="show-password" /> Show password</label>
           <p class="error" id="auth-error" role="alert" hidden></p>
           <button class="primary wide" id="auth-submit">Log in</button>
         </form>
+        <p class="auth-demo code-links" id="code-links" hidden><button type="button" class="link" data-act="code-back">Back</button><button type="button" class="link" data-act="forgot">Can't get a code?</button></p>
         <p class="auth-demo" data-only="login"><button type="button" class="link" data-act="forgot">Forgot your password?</button></p>
         <p class="auth-demo">Just looking? <button type="button" class="link" id="try-demo">Try it with sample numbers</button></p>
       </div>
@@ -80,6 +85,7 @@
       <main id="screen-bills" class="screen" hidden></main>
       <main id="screen-next" class="screen" hidden></main>
       <main id="screen-settings" class="screen narrow" hidden></main>
+      <main id="screen-setup" class="screen narrow" hidden></main>
     </div>
 
     <dialog id="sheet"></dialog>
