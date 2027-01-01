@@ -317,3 +317,17 @@ h2:focus { outline: none; }
   .coding .auth-pitch { padding-block: 16px; }
   .coding .auth-pitch > :not(.brand) { display: none; }
 }
+
+/* Connecting a phone */
+#screen-setup > .segment { margin: 18px 0 10px; }
+.setup-step h2 { display: flex; align-items: center; gap: 10px; }
+.step-number { flex: none; width: 28px; height: 28px; border-radius: 50%; background: var(--green); color: var(--on-green); display: grid; place-items: center; font-size: 15px; }
+.steps.ticks { list-style: disc; }
+.steps li { overflow-wrap: anywhere; }
+.key.inline { display: inline-block; padding: 2px 8px; }
+.prompt { font: 400 14px/1.5 inherit; font-family: inherit; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--tint); border-radius: 8px; padding: 14px; margin: 0; max-height: 260px; overflow-y: auto; }
+.phone-status { font-weight: 600; }
+#screen-setup summary { cursor: pointer; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+#screen-setup summary::after { content: ""; width: 8px; height: 8px; border: solid currentColor; border-width: 0 2px 2px 0; transform: translateY(-2px) rotate(45deg); }
+#screen-setup details[open] > summary::after { transform: translateY(2px) rotate(225deg); }
+#screen-setup details[open] > summary { margin-bottom: 8px; }

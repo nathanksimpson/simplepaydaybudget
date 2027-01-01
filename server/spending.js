@@ -218,6 +218,8 @@ export async function handleAlert(request, env) {
   const now = koreaNow();
   await env.DB.prepare("UPDATE budget_keys SET last_used_at = ? WHERE key_hash = ?").bind(new Date().toISOString(), keyHash).run();
   const alert = parseAlert(text, now, await checkCardDigits(env, userId, budgetId));
+  // Pressing play in Shortcuts sends nothing to read. Say what that proves, and what it doesn't.
+  if (alert.reason === "empty") return reply({ result: "connected", message: "Your phone and key work. If this was a real payment, the title and text boxes came through empty." });
   if (alert.type === "ignore") return reply({ result: "ignored", reason: alert.reason });
 
   const dayAgo = new Date(Date.now() - 86400 * 1000).toISOString();
