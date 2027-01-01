@@ -56,10 +56,6 @@ input[type=checkbox] { width: 20px; height: 20px; margin: 0; accent-color: var(-
 .brand { font-weight: 800; font-stretch: 125%; font-size: 19px; }
 .budget-switch { display: flex; align-items: center; gap: 6px; min-height: 40px; max-width: 220px; padding: 0 10px 0 14px; margin-left: -14px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font-weight: 650; }
 .budget-switch span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.budget-switch svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
-.budget-row { display: flex; align-items: center; gap: 14px; border-bottom: 1px solid var(--line); }
-.budget-row .row { border: 0; }
-.budget-row [aria-current] .text { font-weight: 700; }
 .nav { display: flex; gap: 4px; }
 .nav button { min-height: 40px; padding: 0 14px; border: 0; border-radius: 8px; background: none; color: var(--soft); font-weight: 600; }
 .nav button:hover { color: var(--ink); }
@@ -332,7 +328,31 @@ h2:focus { outline: none; }
 .key.inline { display: inline-block; padding: 2px 8px; }
 .prompt { font: 400 14px/1.5 inherit; font-family: inherit; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--tint); border-radius: 8px; padding: 14px; margin: 0; max-height: 260px; overflow-y: auto; }
 .phone-status { font-weight: 600; }
-#screen-setup summary { cursor: pointer; font-weight: 600; display: flex; align-items: center; gap: 8px; }
-#screen-setup summary::after { content: ""; width: 8px; height: 8px; border: solid currentColor; border-width: 0 2px 2px 0; transform: translateY(-2px) rotate(45deg); }
-#screen-setup details[open] > summary::after { transform: translateY(2px) rotate(225deg); }
-#screen-setup details[open] > summary { margin-bottom: 8px; }
+/* The budget menu opens right under its button. */
+.budget-wrap { position: relative; }
+.menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 30; width: max-content; min-width: 240px; max-width: min(320px, calc(100vw - 32px)); background: var(--surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 32px rgb(0 0 0 / .18); padding: 6px; }
+.menu-list { max-height: min(50vh, 340px); overflow-y: auto; }
+.menu button { display: flex; align-items: center; justify-content: space-between; gap: 16px; width: 100%; min-height: 46px; padding: 8px 12px; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.menu button span { min-width: 0; overflow-wrap: anywhere; }
+.menu button[aria-checked="true"] { font-weight: 700; }
+.menu svg { flex: none; width: 20px; height: 20px; fill: none; stroke: var(--green-ink); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+.menu button:focus-visible { outline-offset: -3px; }
+@media (hover: hover) { .menu button:hover { background: var(--tint); } }
+.menu-foot { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 6px; }
+.menu-foot button { color: var(--green-ink); font-weight: 600; }
+@media (max-width: 760px) { .budget-wrap { min-width: 0; } .menu { left: auto; right: auto; } }
+
+/* One arrow means "this opens", everywhere: dropdowns, the budget menu and fold-outs.
+   Down when closed, up when open. It's two gradients, so it follows the text colour in light and dark. */
+select:not([multiple]) { appearance: none; -webkit-appearance: none; padding-right: 36px; text-overflow: ellipsis;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position: right 18px center, right 12px center; background-size: 6px 6px; background-repeat: no-repeat; }
+details > summary { list-style: none; display: flex; align-items: center; gap: 10px; }
+details > summary::-webkit-details-marker { display: none; }
+details > summary::after { content: ""; flex: none; width: 12px; height: 6px; background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%); background-position: left center, right center; background-size: 6px 6px; background-repeat: no-repeat; transition: transform .15s; }
+details[open] > summary::after { transform: rotate(180deg); }
+.cats details > summary { grid-template-columns: 1fr auto 12px; align-items: center; }
+.cats details > summary::after { grid-row: 1; grid-column: 3; }
+.budget-switch::after { content: ""; flex: none; width: 12px; height: 6px; background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%); background-position: left center, right center; background-size: 6px 6px; background-repeat: no-repeat; transition: transform .15s; }
+.budget-switch[aria-expanded="true"]::after { transform: rotate(180deg); }
+@media (prefers-reduced-motion: reduce) { details > summary::after, .budget-switch::after { transition: none; } }

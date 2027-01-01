@@ -1184,10 +1184,44 @@ function payCardBill(key) {
   draw();
 }
 
-function chooseBudget() {
-  openSheet(`<h2>Your budgets</h2><p class="soft">Each has its own balance, payday, bills and spending.</p>
-    <div>${budgets.map((b) => `<div class="budget-row"><button type="button" class="row" data-act="open-budget" data-id="${esc(b.id)}"${b.id === budgetId ? ' aria-current="true"' : ""}><span class="text"><span>${esc(b.name)}</span></span>${b.id === budgetId ? `<span class="soft">Open now</span>` : ""}</button><button type="button" class="link" data-act="edit-budget" data-id="${esc(b.id)}" aria-label="Edit ${esc(b.name)}">Edit</button></div>`).join("")}</div>
-    <div class="sheet-foot"><button type="button" class="secondary" data-sheet="close">Close</button><button type="button" class="primary" data-act="add-budget">Add budget</button></div>`, () => {});
+// The budget menu: tap one to switch. Adding and editing are rarer, so they sit underneath.
+const CHECK = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>`;
+function budgetMenu(open = $("#budget-menu").hidden, focus = false) {
+  const menu = $("#budget-menu");
+  const button = $("#budget-switch");
+  if (!open) {
+    if (focus) button.focus();
+    menu.hidden = true;
+    button.setAttribute("aria-expanded", "false");
+    return;
+  }
+  menu.innerHTML = `<div class="menu-list">${budgets.map((b) => `<button type="button" role="menuitemradio" aria-checked="${b.id === budgetId}" data-act="open-budget" data-id="${esc(b.id)}"><span>${esc(b.name)}</span>${b.id === budgetId ? CHECK : ""}</button>`).join("")}</div>
+    <div class="menu-foot"><button type="button" role="menuitem" data-act="add-budget">Add a budget</button><button type="button" role="menuitem" data-act="manage-budgets">${budgets.length > 1 ? "Edit budgets" : "Rename this budget"}</button></div>`;
+  menu.hidden = false;
+  button.setAttribute("aria-expanded", "true");
+  const current = $("[aria-checked=true]", menu);
+  current.scrollIntoView({ block: "nearest" });
+  if (focus) current.focus();
+}
+// Any tap outside closes it, and so does choosing something.
+document.addEventListener("click", (e) => { if (!$("#budget-menu").hidden && !e.target.closest("#budget-switch")) budgetMenu(false); }, true);
+document.addEventListener("keydown", (e) => {
+  if (e.target.id === "budget-switch" && e.key === "ArrowDown") { e.preventDefault(); return budgetMenu(true, true); }
+  if ($("#budget-menu").hidden) return;
+  if (e.key === "Escape") { e.preventDefault(); return budgetMenu(false, true); }
+  if (e.key === "Tab") return budgetMenu(false);
+  const items = $$("#budget-menu button");
+  const at = items.indexOf(document.activeElement);
+  const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: items.length - 1 }[e.key];
+  if (to === undefined) return;
+  e.preventDefault();
+  items[(to + items.length) % items.length].focus();
+});
+function manageBudgets() {
+  if (budgets.length === 1) return editBudget(budgetId);
+  openSheet(`<h2>Edit budgets</h2><p class="soft">Tap one to rename or delete it.</p>
+    <div>${budgets.map((b) => `<button type="button" class="row" data-act="edit-budget" data-id="${esc(b.id)}"><span class="text"><span>${esc(b.name)}</span></span></button>`).join("")}</div>
+    <div class="sheet-foot"><button type="button" class="primary" data-sheet="close">Done</button></div>`, () => {});
 }
 function addBudget() {
   openSheet(`<h2>Add budget</h2>
@@ -1416,7 +1450,8 @@ const actions = {
   "edit-bill": (id) => editItem("expenses", id),
   "add-income": () => editItem("incomes"),
   "edit-income": (id) => editItem("incomes", id),
-  budgets: chooseBudget,
+  budgets: (id, el, e) => budgetMenu(undefined, e.detail === 0), // detail is 0 when opened from the keyboard
+  "manage-budgets": manageBudgets,
   "open-budget": async (id) => { closeSheet(); if (await openBudget(id)) scrollTo(0, 0); },
   "add-budget": addBudget,
   "edit-budget": (id) => editBudget(id),
@@ -1497,7 +1532,7 @@ document.addEventListener("click", (e) => {
   const target = e.target.closest("[data-act], [data-screen], [data-method], [data-theme-pick], [data-auth]");
   if (!target) return;
   const d = target.dataset;
-  if (d.act) (actions[d.act] || securityActions[d.act])(d.id, target);
+  if (d.act) (actions[d.act] || securityActions[d.act])(d.id, target, e);
   else if (d.screen) go(d.screen);
   else if (d.method) { method = d.method; remember("paydayMethod", method); $$("[data-method]").forEach((b) => b.setAttribute("aria-pressed", String(b === target))); }
   else if (d.themePick) { remember("paydayTheme", d.themePick); applyTheme(); render(); }
