@@ -1199,6 +1199,10 @@ function budgetMenu(open = $("#budget-menu").hidden, focus = false) {
     <div class="menu-foot"><button type="button" role="menuitem" data-act="add-budget">Add a budget</button><button type="button" role="menuitem" data-act="manage-budgets">${budgets.length > 1 ? "Edit budgets" : "Rename this budget"}</button></div>`;
   menu.hidden = false;
   button.setAttribute("aria-expanded", "true");
+  // Line up with the button, but slide left if that would run off the screen.
+  menu.style.left = "0";
+  const over = menu.getBoundingClientRect().right - (document.documentElement.clientWidth - 16);
+  if (over > 0) menu.style.left = `${-over}px`;
   const current = $("[aria-checked=true]", menu);
   current.scrollIntoView({ block: "nearest" });
   if (focus) current.focus();

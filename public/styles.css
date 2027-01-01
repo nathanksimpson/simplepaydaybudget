@@ -340,7 +340,7 @@ h2:focus { outline: none; }
 @media (hover: hover) { .menu button:hover { background: var(--tint); } }
 .menu-foot { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 6px; }
 .menu-foot button { color: var(--green-ink); font-weight: 600; }
-@media (max-width: 760px) { .budget-wrap { min-width: 0; } .menu { left: auto; right: auto; } }
+@media (max-width: 760px) { .budget-wrap { min-width: 0; } }
 
 /* One arrow means "this opens", everywhere: dropdowns, the budget menu and fold-outs.
    Down when closed, up when open. It's two gradients, so it follows the text colour in light and dark. */
