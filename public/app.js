@@ -1399,6 +1399,10 @@ const actions = {
   "not-bill": (id) => {
     updateSpend({ ...spending.find((s) => s.id === id), billId: "none" }).catch((error) => showError(error.message));
   },
+  "card-dates": cardDates,
+  "card-bill": (id) => openCardBill(id),
+  "card-pay": (id) => payCardBill(id),
+  "card-ok": (id) => { const b = findCardBill(id); budget.cardStatements[id] = { amount: Math.round(b.remaining * 100) / 100, currency: budget.displayCurrency, at: nowText() }; save(); },
   "go-alerts": () => go("setup"),
   "setup-phone": (id) => { remember("paydayPhone", id); render(); },
   "go-check": () => { go("settings"); $("#alerts textarea").scrollIntoView({ block: "center" }); $("#alerts textarea").focus(); },
