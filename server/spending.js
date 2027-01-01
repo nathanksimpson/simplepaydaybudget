@@ -55,7 +55,19 @@ export const COPY_OLD_KEYS = [
   `UPDATE unread_alerts SET budget_id = COALESCE((SELECT k.budget_id FROM alert_keys AS k WHERE k.user_id = unread_alerts.user_id), 'main')`,
 ];
 
-const METHODS = ["account", "credit", "bill", "deposit", "cardpay"];
+// Fixes what came in before this version: transfers between someone's own budgets, and clutter in shop names.
+// "t:" marks an alert about money moving in or out of an account.
+const TWIN = (me, other, method) => `FROM spending AS ${other} WHERE ${other}.user_id = ${me}.user_id AND ${other}.budget_id <> ${me}.budget_id AND ${other}.source = 'alert'
+  AND ${other}.method = '${method}' AND ${other}.text_hash LIKE 't:%' AND ${other}.amount = ${me}.amount AND ${other}.currency = ${me}.currency
+  AND ABS(julianday(${other}.created_at) - julianday(${me}.created_at)) < 300.0 / 86400`;
+export const TIDY_OLD_ALERTS = [
+  `UPDATE spending AS a SET other_budget = COALESCE((SELECT b.budget_id ${TWIN("a", "b", "account")} LIMIT 1), '') WHERE a.source = 'alert' AND a.method = 'deposit' AND a.text_hash LIKE 't:%'`,
+  `UPDATE spending AS a SET other_budget = (SELECT b.budget_id ${TWIN("a", "b", "deposit")} LIMIT 1), method = 'moved' WHERE a.source = 'alert' AND a.method = 'account' AND a.text_hash LIKE 't:%' AND EXISTS (SELECT 1 ${TWIN("a", "b", "deposit")})`,
+  `UPDATE spending SET name = TRIM(SUBSTR(name, 1, LENGTH(name) - 5)) WHERE source = 'alert' AND name GLOB '* 구 [0-9][0-9][0-9]'`,
+  `UPDATE spending SET name = TRIM(SUBSTR(name, 3)) WHERE source = 'alert' AND name GLOB '주 ?*'`,
+];
+
+const METHODS = ["account", "credit", "bill", "deposit", "cardpay", "moved"];
 const LOCAL_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/;
 const MAX_ALERTS_PER_DAY = 300;
 
@@ -92,6 +104,8 @@ const toRow = (row) => ({
   category: row.category || "",
   billId: row.bill_id || "",
   covers: JSON.parse(row.covers || "[]"),
+  note: row.note || "",
+  otherBudget: row.other_budget || "",
 });
 
 function cleanSpend(raw, currencies) {
@@ -109,6 +123,7 @@ function cleanSpend(raw, currencies) {
       category: String(raw.category ?? "").trim().slice(0, 64),
       billId: String(raw.billId ?? "").trim().slice(0, 64),
       covers: Array.isArray(raw.covers) ? raw.covers.filter((id) => typeof id === "string" && id.length <= 64).slice(0, 500) : [],
+      note: raw.note == null ? null : String(raw.note).trim().slice(0, 200), // null: sent by a page that doesn't know about notes
     },
   };
 }
@@ -127,18 +142,22 @@ export async function handleSpending(request, env, user, currencies, budgetId) {
   if (request.method === "GET") {
     // Long enough to cover a 12-month installment.
     const since = shiftSeconds(koreaNow(), -400 * 86400);
-    const [rows, setAt, unread, keys, budgets] = await Promise.all([
+    const [rows, setAt, unread, keys, budgets, elsewhere] = await Promise.all([
       env.DB.prepare("SELECT * FROM spending WHERE user_id = ? AND budget_id = ? AND spent_at >= ? ORDER BY spent_at DESC LIMIT 4000").bind(user.id, budgetId, since).all(),
       balanceSetAt(env, user.id, budgetId),
-      env.DB.prepare("SELECT id, body, received_at FROM unread_alerts WHERE user_id = ? AND budget_id = ? ORDER BY received_at DESC").bind(user.id, budgetId).all(),
+      env.DB.prepare("SELECT id, body, received_at, reason FROM unread_alerts WHERE user_id = ? AND budget_id = ? ORDER BY received_at DESC").bind(user.id, budgetId).all(),
       env.DB.prepare("SELECT created_at, last_used_at, budget_id FROM budget_keys WHERE user_id = ?").bind(user.id).all(),
       listBudgets(env, user.id),
+      env.DB.prepare("SELECT budget_id, COUNT(*) AS n FROM unread_alerts WHERE user_id = ? AND budget_id <> ? AND reason = '' GROUP BY budget_id").bind(user.id, budgetId).all(),
     ]);
+    const kept = (unread.results ?? []).map((r) => ({ id: r.id, body: r.body, receivedAt: r.received_at, reason: r.reason }));
     return reply({
       spending: (rows.results ?? []).map(toRow),
       balanceSetAt: setAt,
       budgets,
-      unread: (unread.results ?? []).map((r) => ({ id: r.id, body: r.body, receivedAt: r.received_at })),
+      unread: kept.filter((r) => !r.reason),
+      skipped: kept.filter((r) => r.reason),
+      elsewhere: (elsewhere.results ?? []).map((r) => ({ budgetId: r.budget_id, count: r.n })), // alerts waiting in your other budgets
       // One per connected budget. The keys themselves are never sent back.
       alertKeys: (keys.results ?? []).map((k) => ({ budgetId: k.budget_id, createdAt: k.created_at, lastUsedAt: k.last_used_at })),
     });
@@ -156,9 +175,9 @@ export async function handleSpending(request, env, user, currencies, budgetId) {
   if (request.method === "POST" && !id) {
     const newId = crypto.randomUUID();
     await env.DB.prepare(
-      `INSERT INTO spending (id, user_id, name, amount, currency, spent_at, method, installments, category, bill_id, covers, budget_id, source, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'typed', ?)`,
-    ).bind(newId, user.id, data.name, data.amount, data.currency, data.spentAt, data.method, data.installments, data.category, data.billId, JSON.stringify(data.covers), budgetId, new Date().toISOString()).run();
+      `INSERT INTO spending (id, user_id, name, amount, currency, spent_at, method, installments, category, bill_id, covers, note, budget_id, source, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'typed', ?)`,
+    ).bind(newId, user.id, data.name, data.amount, data.currency, data.spentAt, data.method, data.installments, data.category, data.billId, JSON.stringify(data.covers), data.note ?? "", budgetId, new Date().toISOString()).run();
     const now = LOCAL_TIME.test(String(raw.now)) ? raw.now : koreaNow();
     await startBalanceClock(env, user.id, budgetId, data.spentAt, now);
     const setAt = await balanceSetAt(env, user.id, budgetId);
@@ -169,8 +188,8 @@ export async function handleSpending(request, env, user, currencies, budgetId) {
     const moveTo = typeof raw.moveTo === "string" && raw.moveTo ? raw.moveTo : budgetId;
     if (!(await ownsBudget(env, user.id, moveTo))) return reply({ error: "That budget was deleted." }, 404);
     const result = await env.DB.prepare(
-      "UPDATE spending SET name = ?, amount = ?, currency = ?, spent_at = ?, method = ?, installments = ?, category = ?, bill_id = ?, covers = ?, budget_id = ? WHERE id = ? AND user_id = ?",
-    ).bind(data.name, data.amount, data.currency, data.spentAt, data.method, data.installments, data.category, data.billId, JSON.stringify(data.covers), moveTo, id, user.id).run();
+      "UPDATE spending SET name = ?, amount = ?, currency = ?, spent_at = ?, method = ?, installments = ?, category = ?, bill_id = ?, covers = ?, note = COALESCE(?, note), budget_id = ? WHERE id = ? AND user_id = ?",
+    ).bind(data.name, data.amount, data.currency, data.spentAt, data.method, data.installments, data.category, data.billId, JSON.stringify(data.covers), data.note, moveTo, id, user.id).run();
     if (!result.meta.changes) return reply({ error: "That spending was already deleted." }, 404);
     return reply({ ok: true });
   }
@@ -223,15 +242,15 @@ export async function handleAlert(request, env) {
   const alert = parseAlert(text, now, await checkCardDigits(env, userId, budgetId));
   // Pressing play in Shortcuts sends nothing to read. Say what that proves, and what it doesn't.
   if (alert.reason === "empty") return reply({ result: "connected", message: "Your phone and key work. If this was a real payment, the title and text boxes came through empty." });
-  if (alert.type === "ignore") return reply({ result: "ignored", reason: alert.reason });
+  if (alert.type === "ignore") return skip(env, userId, budgetId, text, now, alert.reason);
 
   if (alert.type === "cardpay") {
     // Only means something once the card's dates are set. Before that, card spending comes off straight away.
     const card = await cardDates(env, userId, budgetId);
-    if (!cardIsSet(card)) return reply({ result: "ignored", reason: "bank" });
+    if (!cardIsSet(card)) return skip(env, userId, budgetId, text, now, "card bill");
     const day = parseYMD(alert.spentAt);
     const due = nextCardDue(card, addDays(day, -CARD_LATE_DAYS));
-    if (!alert.sure && daysBetween(day, due) > 1) return reply({ result: "ignored", reason: "bank" });
+    if (!alert.sure && daysBetween(day, due) > 1) return skip(env, userId, budgetId, text, now, "card bill");
     // You may have marked this payment yourself before the bank's alert arrived.
     const typed = await env.DB.prepare(
       "SELECT id FROM spending WHERE user_id = ? AND budget_id = ? AND source = 'typed' AND method = 'cardpay' AND amount = ? AND currency = ? AND substr(spent_at, 1, 10) BETWEEN ? AND ? LIMIT 1",
@@ -288,16 +307,46 @@ export async function handleAlert(request, env) {
   ).bind(crypto.randomUUID(), userId, alert.name, alert.amount, alert.currency, alert.spentAt, alert.method, alert.installments, budgetId, alert.hasTime ? 1 : 0, textHash, new Date().toISOString()).run();
   if (!added.meta.changes) return reply({ result: "duplicate" });
   await startBalanceClock(env, userId, budgetId, alert.spentAt, now);
+  if (await pairTransfer(env, userId, budgetId, alert)) return reply({ result: "added", name: alert.name, amount: alert.amount, currency: alert.currency, method: alert.type === "deposit" ? "deposit" : "moved" }, 201);
   return reply({ result: "added", name: alert.name, amount: alert.amount, currency: alert.currency, method: alert.method }, 201);
 }
 
-async function keepUnread(env, userId, budgetId, text, now) {
+// Money that leaves one of your budgets and lands in another within five minutes is a transfer, not spending.
+// Each alert looks after it's been saved, so whichever comes second finds the first, even a split second apart.
+async function pairTransfer(env, userId, budgetId, alert) {
+  if (!alert.transfer || (alert.type !== "deposit" && alert.method !== "account")) return false;
+  const since = new Date(Date.now() - 300000).toISOString();
+  const find = (where, method) => env.DB.prepare(
+    `SELECT id, budget_id FROM spending WHERE user_id = ? AND budget_id ${where} ? AND source = 'alert' AND method = ? AND text_hash LIKE 't:%'
+     AND other_budget = '' AND amount = ? AND currency = ? AND created_at > ? ORDER BY created_at DESC LIMIT 1`,
+  ).bind(userId, budgetId, method, alert.amount, alert.currency, since).first();
+  const goesIn = alert.type === "deposit";
+  const [mine, other] = [await find("=", alert.method), await find("<>", goesIn ? "account" : "deposit")];
+  if (!mine || !other) return false;
+  const [out, into] = goesIn ? [other, mine] : [mine, other];
   await env.DB.batch([
-    env.DB.prepare("INSERT INTO unread_alerts (id, user_id, budget_id, body, received_at) VALUES (?, ?, ?, ?, ?)").bind(crypto.randomUUID(), userId, budgetId, text.slice(0, 500), now),
+    env.DB.prepare("UPDATE spending SET method = 'moved', other_budget = ? WHERE id = ?").bind(into.budget_id, out.id),
+    env.DB.prepare("UPDATE spending SET other_budget = ? WHERE id = ?").bind(out.budget_id, into.id),
+  ]);
+  return true;
+}
+
+// Keeps a short list of what was skipped, so you can see it and add anything that was wrong.
+// Security codes are never kept. Nor is a message with nothing about money in it: it could be private.
+async function skip(env, userId, budgetId, text, now, reason) {
+  const aboutMoney = /\d\s*원|입금|출금|이체|결제|승인|카드|KRW|USD/.test(text);
+  if (reason !== "security" && aboutMoney) await keepUnread(env, userId, budgetId, text, now, reason);
+  return reply({ result: "ignored", reason });
+}
+
+async function keepUnread(env, userId, budgetId, text, now, reason = "") {
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO unread_alerts (id, user_id, budget_id, body, received_at, reason) VALUES (?, ?, ?, ?, ?, ?)").bind(crypto.randomUUID(), userId, budgetId, text.slice(0, 500), now, reason),
     env.DB.prepare(
-      `DELETE FROM unread_alerts WHERE user_id = ?1 AND budget_id = ?2 AND id NOT IN
-       (SELECT id FROM unread_alerts WHERE user_id = ?1 AND budget_id = ?2 ORDER BY received_at DESC LIMIT 20)`,
-    ).bind(userId, budgetId),
+      `DELETE FROM unread_alerts WHERE user_id = ?1 AND budget_id = ?2 AND (reason = '') = ?3 AND id NOT IN
+       (SELECT id FROM unread_alerts WHERE user_id = ?1 AND budget_id = ?2 AND (reason = '') = ?3 ORDER BY received_at DESC LIMIT 20)`,
+    ).bind(userId, budgetId, reason === "" ? 1 : 0),
+    env.DB.prepare("DELETE FROM unread_alerts WHERE user_id = ? AND reason <> '' AND received_at < ?").bind(userId, shiftSeconds(now, -30 * 86400)),
   ]);
   return reply({ result: "needs a look" }, 202);
 }

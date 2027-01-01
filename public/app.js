@@ -15,6 +15,8 @@ let budgetId = remembered("paydayBudget") || "main"; // the one on screen
 let budget = cleanBudget({});
 let spending = [];
 let unread = [];
+let skipped = []; // alerts Payday ignored, newest first
+let elsewhere = []; // alerts waiting in your other budgets
 let alertKeys = []; // one for each budget with a phone connected
 let fresh = null; // a new key and its budget. Shown once, right after it's made
 const keyFor = (id) => alertKeys.find((k) => k.budgetId === id);
@@ -176,6 +178,8 @@ async function load() {
   budget = cleanBudget({ ...b, balanceSetAt: s.balanceSetAt || b.balanceSetAt });
   spending = s.spending;
   unread = s.unread;
+  skipped = s.skipped;
+  elsewhere = s.elsewhere;
   alertKeys = s.alertKeys;
   render();
 }
@@ -255,11 +259,69 @@ function render() {
 function draw() {
   match();
   $$("[data-screen]").forEach((b) => (b.dataset.screen === (screen === "setup" ? "settings" : screen) ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current")));
+  renderBell();
   for (const name of ["today", "spending", "bills", "next", "settings", "setup"]) $(`#screen-${name}`).hidden = name !== screen;
   $("#demo-note").hidden = !demo;
   $("#budget-switch span").textContent = budgets.find((b) => b.id === budgetId)?.name || "My budget";
   ({ today: renderToday, spending: renderSpending, bills: renderBills, next: renderNext, settings: renderSettings, setup: renderSetup })[screen]();
 }
+// ---------- the bell ----------
+// Everything that could use your attention, worked out fresh from your budget. Each one opens the right place.
+function notices() {
+  if (!budget) return [];
+  const list = [];
+  const r = calc.calculate(budget, counted, rates, today());
+  const day = calc.ymd(today());
+  const soon = (d) => { const n = calc.daysBetween(today(), d); return n <= 0 ? "today" : n === 1 ? "tomorrow" : `in ${n} days`; };
+  const add = (id, title, about, run) => list.push({ id, title, about, run });
+  const look = () => { go("today"); $("#unread").scrollIntoView({ block: "start" }); scrollBy(0, -90); };
+  for (const { item, bill } of askIncomes) add(`ask:${item.id}`, `Is this your ${bill.name || "income"}?`, `${cash(item.amount, item.currency)} from ${item.name}`, look);
+  for (const { item, bill } of askBills) add(`ask:${item.id}`, `Is this your ${bill.name || "listed"} bill?`, `${item.name || "A purchase"}, ${cash(item.amount, item.currency)}`, look);
+  if (unread.length) add(`unread:${unread[0].id}`, `${plural(unread.length, "alert")} Payday couldn't read`, "Add it by hand, or dismiss it", look);
+  for (const e of elsewhere) if (budgetName(e.budgetId)) add(`else:${e.budgetId}:${e.count}`, `${plural(e.count, "alert")} waiting in ${budgetName(e.budgetId)}`, "Opens that budget", async () => { if (await openBudget(e.budgetId)) look(); });
+  if (skipped.length) add(`skip:${skipped[0].id}`, `${plural(skipped.length, "alert")} skipped`, "See if Payday got any of them wrong", showSkipped);
+  if (r.payday && r.balanceIsOld) add(`payday:${calc.ymd(r.lastPayday)}`, "You've been paid", "Type in your balance to start the new pay period", () => go("today"));
+  else if (r.newPay) add(`payday:${calc.ymd(r.newPay.day)}`, "Your pay is in", `${cash(r.newPay.amount)} counted. Check your balance`, () => go("today"));
+  else if (r.payday) {
+    if (r.days <= 1) add(`paysoon:${calc.ymd(r.payday)}`, `Payday is ${soon(r.payday)}`, "", () => go("today"));
+    if (r.free < 0) add(`short:${day}`, "Not enough to reach payday", `${cash(-r.free)} short once your bills are paid`, () => go("today"));
+    else if (r.leftToday < 0) add(`over:${day}`, `Over today's amount by ${cash(-r.leftToday)}`, "The days until payday are a little smaller", () => go("today"));
+    else if (r.spentToday > 0 && r.leftToday < r.perDay * 0.2) add(`low:${day}`, `${cash(r.leftToday)} left for today`, `Out of ${cash(r.perDay)}`, () => go("today"));
+  }
+  for (const b of r.cardBills) {
+    const n = calc.daysBetween(today(), b.due);
+    if (n < 0 || b.settled || b.amount <= 0) continue;
+    if (n <= 3) add(`carddue:${b.key}`, `Card bill due ${soon(b.due)}`, `${cash(b.remaining)} to pay`, () => openCardBill(b.key));
+    else if (b.closes < today() && !cardFinal(b)) add(`cardclosed:${b.key}`, "Your card bill has closed", `Check ${cash(b.remaining)} against your statement`, () => openCardBill(b.key));
+  }
+  for (const e of r.upcoming) {
+    if (e.kind === "bill" && calc.daysBetween(today(), e.day) <= 3) add(`bill:${e.id}:${calc.ymd(e.day)}`, `${e.name || "A bill"} is due ${soon(e.day)}`, cash(e.amount), () => editItem("expenses", e.id));
+  }
+  return list;
+}
+// What you've already seen is remembered on this device, so the number only counts new things.
+const seenKey = () => `paydaySeen:${budgetId}`;
+const seenNotices = () => { try { return new Set(JSON.parse(remembered(seenKey())) || []); } catch { return new Set(); } };
+function renderBell() {
+  const seen = seenNotices();
+  const fresh = notices().filter((n) => !seen.has(n.id)).length;
+  const bell = $("#bell");
+  bell.setAttribute("aria-label", fresh ? `Notifications, ${fresh} new` : "Notifications");
+  $("b", bell).textContent = fresh > 9 ? "9+" : fresh || "";
+  $("b", bell).hidden = !fresh;
+}
+function showNotices() {
+  const list = notices();
+  const seen = seenNotices();
+  openSheet(`<h2>Notifications</h2>
+    ${list.length ? `<div>${list.map((n, i) => `<button type="button" class="row" data-notice="${i}"><span class="text"><span>${esc(n.title)}${seen.has(n.id) ? "" : ` <span class="new-tag">New</span>`}</span><span class="soft">${esc(n.about)}</span></span>${GO}</button>`).join("")}</div>` : `<p class="empty">Nothing needs you right now.</p>`}
+    <div class="sheet-foot"><button type="button" class="primary" data-sheet="close">Close</button></div>`, () => {});
+  $$("#sheet [data-notice]").forEach((b) => { b.onclick = () => { closeSheet(); list[Number(b.dataset.notice)].run(); }; });
+  remember(seenKey(), JSON.stringify(list.map((n) => n.id)));
+  renderBell();
+}
+const GO = `<svg class="go" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>`;
+
 function go(next) {
   screen = next;
   if (next === "settings") loadSecurity();
@@ -435,7 +497,7 @@ function renderSpending() {
     <div class="cats">${sorted.map((g) => {
       const c = category(budget, "expense", g.id);
       return `<details data-cat="${esc(g.id)}"${openCategories.has(g.id) ? " open" : ""}><summary style="--cat:${esc(c.color)}"><span class="cat-name">${esc(c.name)}</span><span class="num cat-amount">${cash(g.amount)}</span><i style="width:${Math.max(1, (g.amount / biggest) * 100)}%"></i></summary>
-        ${g.items.map((s) => `<button class="row" data-act="edit-spend" data-id="${esc(s.id)}"><span class="when">${dateLabel(calc.parseYMD(s.spentAt))}</span><span class="text"><span>${esc(s.name || "Spending")}</span></span><span class="amount num">${cash(s.amount, s.currency)}</span></button>`).join("")}</details>`;
+        ${g.items.map((s) => `<button class="row" data-act="edit-spend" data-id="${esc(s.id)}"><span class="when">${dateLabel(calc.parseYMD(s.spentAt))}</span><span class="text"><span>${esc(s.name || "Spending")}</span>${noteLine(s)}</span><span class="amount num">${cash(s.amount, s.currency)}</span></button>`).join("")}</details>`;
     }).join("")}</div>`;
 }
 const CHEVRON = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>`;
@@ -449,7 +511,9 @@ async function updateSpend(next) {
   render();
 }
 
+const budgetName = (id) => budgets.find((b) => b.id === id)?.name;
 const METHOD_LABEL = { account: "Check card, transfer or cash", credit: "Credit card", bill: "Already in your bills" };
+const noteLine = (item) => (item.note ? `<span class="note">${esc(item.note)}</span>` : "");
 function spendingHtml(r) {
   const from = calc.ymd(r.lastPayday && calc.daysBetween(r.lastPayday, today()) < 45 ? r.lastPayday : calc.addDays(today(), -30));
   const list = counted.filter((s) => s.spentAt.slice(0, 10) >= from).slice(0, 8);
@@ -461,12 +525,13 @@ function spendingHtml(r) {
     const key = s.spentAt.slice(0, 10);
     if (key !== current) {
       current = key;
-      const total = counted.filter((x) => x.spentAt.startsWith(key) && !["bill", "deposit", "cardpay"].includes(x.method)).reduce((sum, x) => sum + (convert(x.amount, x.currency) || 0), 0);
+      const total = counted.filter((x) => x.spentAt.startsWith(key) && !["bill", "deposit", "cardpay", "moved"].includes(x.method)).reduce((sum, x) => sum + (convert(x.amount, x.currency) || 0), 0);
       html += `<div class="day"><span>${dayLabel(calc.parseYMD(key))}</span><span class="num">${cash(total)}</span></div>`;
     }
     const moneyIn = s.method === "deposit" || s.paidWith === "deposit";
-    const about = [s.method === "cardpay" ? "Not counted as spending" : moneyIn ? (s.bill ? `Your ${esc(s.bill.name)}, counted once` : "Money in") : s.bill ? `Paid your ${esc(s.bill.name)} bill` : METHOD_LABEL[s.method], s.installments > 1 ? `${s.installments} payments` : "", s.source === "alert" ? "from an alert" : ""].filter(Boolean).join(", ");
-    html += `<button class="row${s.id === newest ? " is-new" : ""}" data-act="edit-spend" data-id="${esc(s.id)}"><span class="text"><span>${esc(s.name || "Spending")}</span><span class="soft">${about}</span></span><span class="amount num">${moneyIn ? "+" : ""}${cash(s.amount, s.currency)}</span></button>`;
+    const other = esc(budgetName(s.otherBudget) || "another budget");
+    const about = [s.method === "cardpay" ? "Not counted as spending" : s.method === "moved" ? `Moved to ${other}, not spending` : moneyIn ? (s.bill ? `Your ${esc(s.bill.name)}, counted once` : s.otherBudget ? `Moved from ${other}` : "Money in") : s.bill ? `Paid your ${esc(s.bill.name)} bill` : METHOD_LABEL[s.method], s.installments > 1 ? `${s.installments} payments` : "", s.source === "alert" ? "from an alert" : ""].filter(Boolean).join(", ");
+    html += `<button class="row${s.id === newest ? " is-new" : ""}" data-act="edit-spend" data-id="${esc(s.id)}"><span class="text"><span>${esc(s.name || "Spending")}</span>${noteLine(s)}<span class="soft">${about}</span></span><span class="amount num">${moneyIn ? "+" : ""}${cash(s.amount, s.currency)}</span></button>`;
   }
   if (list.length < spending.length) html += `<button class="link" style="margin-top:14px" data-act="go-spending">See all spending</button>`;
   return html;
@@ -638,6 +703,7 @@ function renderSettings() {
       <p>Your phone can send each card payment alert here, so spending is added without typing. Deposits and transfers count too. A payment to your card company marks that bill as paid. Security codes, declined payments and moves to your own savings are skipped. Alerts must be in Korean. Banks word them differently, so check one of yours below first.</p>
       <p class="soft">${alertKey ? phoneStatus() : "No phone connected yet."}${others.length ? ` Also connected: ${esc(others.join(", "))}.` : ""}</p>
       <div class="actions"><button class="${alertKey ? "secondary" : "primary"}" data-screen="setup">${alertKey ? "Phone setup" : "Connect your phone"}</button>${alertKey ? `<button class="link danger" data-act="drop-key">Disconnect phones</button>` : ""}</div>
+      ${skipped.length ? `<div class="actions"><button class="secondary" data-act="skipped">Skipped alerts (${skipped.length})</button></div>` : ""}
       <form data-form="try-alert" style="display:grid;gap:10px">${field("Check an alert", `<textarea name="text" placeholder="Paste a payment alert"></textarea>`, "See how Payday reads it before you set up your phone.")}<div class="actions"><button class="secondary">Read this alert</button></div><div id="alert-result" role="status"></div></form>
       ${field("Last 4 digits of your check card (optional)", `<input id="digits" inputmode="numeric" maxlength="4" value="${esc(budget.checkCardDigits)}" style="max-width:140px" />`, "Helps when an alert doesn't say 체크.")}
     </section>
@@ -697,7 +763,7 @@ async function checkPhone(asked) {
   try {
     const s = await api(at("/api/spending"));
     if (id !== budgetId) return;
-    ({ spending, unread, alertKeys } = s);
+    ({ spending, unread, skipped, elsewhere, alertKeys } = s);
     if (s.balanceSetAt) budget.balanceSetAt = s.balanceSetAt;
   } catch (error) { if (asked) toast(error.message); }
   const status = $("#phone-status");
@@ -1069,14 +1135,15 @@ function editSpend(id) {
   const autoName = auto && category(budget, "expense", auto).name;
   openSheet(`<h2>${cardPay ? "Card bill payment" : moneyIn ? "Edit money in" : "Edit spending"}</h2>
     ${field(cardPay ? "Name" : moneyIn ? "From" : "On what?", `<input name="name" maxlength="80" value="${esc(item.name)}" />`)}
+    ${field("Note (optional)", `<input name="note" maxlength="200" value="${esc(item.note || "")}" placeholder="What it was for" autocomplete="off" />`)}
     <div class="pair">${field("Amount", moneyInput("amount", item.amount))}${field("Currency", currencySelect("currency", item.currency))}</div>
     <div class="grid2">${field("Date", `<input type="date" name="date" value="${item.spentAt.slice(0, 10)}" max="${calc.ymd(today())}" />`)}${field("Time", `<input type="time" name="time" value="${item.spentAt.slice(11, 16)}" />`)}</div>
     ${cardPay ? `<input type="hidden" name="method" value="cardpay" />` : moneyIn ? (matched ? field("Count it as", `<select name="method">${options([["bill", `Your ${matched.name}`], ["deposit", "Extra money in"]], "bill")}</select>`, "It's already in your listed income, so it's counted once.") : `<input type="hidden" name="method" value="deposit" />`) : `${field("Category", `<select name="category">${options([["", autoName ? `Automatic (${autoName})` : "Not sorted"], ...categories(budget, "expense").map((c) => [c.id, c.name])], item.category)}</select>`, item.name ? "Your choice is remembered for this shop." : "")}
-    ${field("Count it as", `<select name="method">${options(Object.entries(METHOD_LABEL), matched ? "bill" : item.method)}</select>`, matched ? `Matched to your ${esc(matched.name)} bill, so it isn't counted twice. If that's wrong, choose how you paid.` : "Choose “Already in your bills” if this pays a bill you've listed, so it isn't counted twice.")}
+    ${field("Count it as", `<select name="method">${options([...Object.entries(METHOD_LABEL), ...(budgets.length > 1 || item.method === "moved" ? [["moved", `Moved to ${budgetName(item.otherBudget) || "another budget"}`]] : [])], matched ? "bill" : item.method)}</select>`, matched ? `Matched to your ${esc(matched.name)} bill, so it isn't counted twice. If that's wrong, choose how you paid.` : "Choose “Already in your bills” if this pays a bill you've listed, so it isn't counted twice.")}
     ${field("Credit card payments", `<select name="installments">${options(Array.from({ length: 24 }, (_, i) => [i + 1, i ? `${i + 1} months` : "All at once"]), item.installments)}</select>`)}`}
     ${budgets.length > 1 ? field("Budget", `<select name="budget">${options(budgets.map((b) => [b.id, b.name]), budgetId)}</select>`) : ""}
     ${foot("Save", "Delete")}`, (f) => {
-    const next = { ...item, name: f.get("name").trim(), amount: amountOf(f.get("amount")), currency: f.get("currency"), method: f.get("method"), installments: Number(f.get("installments")) || 1, category: f.get("category") || "" };
+    const next = { ...item, name: f.get("name").trim(), note: f.get("note").trim(), amount: amountOf(f.get("amount")), currency: f.get("currency"), method: f.get("method"), installments: Number(f.get("installments")) || 1, category: f.get("category") || "" };
     // Leaving a matched purchase alone keeps the match. Changing it means "this isn't a bill".
     if (matched) Object.assign(next, next.method === "bill" ? { method: item.method, billId: item.billId } : { billId: "none" });
     if (!next.amount) return "Enter an amount.";
@@ -1443,6 +1510,9 @@ const actions = {
   "card-ok": (id) => { const b = findCardBill(id); budget.cardStatements[id] = { amount: Math.round(b.remaining * 100) / 100, currency: budget.displayCurrency, at: nowText() }; save(); },
   "go-alerts": () => go("setup"),
   "setup-phone": (id) => { remember("paydayPhone", id); render(); },
+  notices: showNotices,
+  skipped: showSkipped,
+  "skip-drop": async (id) => { await api(`/api/unread/${id}`, "DELETE").catch(() => {}); skipped = skipped.filter((u) => u.id !== id); render(); showSkipped(); },
   "go-check": () => { go("settings"); $("#alerts textarea").scrollIntoView({ block: "center" }); $("#alerts textarea").focus(); },
   "copy-prompt": async () => {
     const app = $("#setup-app");
@@ -1461,10 +1531,10 @@ const actions = {
   "edit-budget": (id) => editBudget(id),
   cats: (id, el) => editCategories(el.dataset.type),
   "edit-cat": (id, el) => editCategory(el.dataset.type, id),
-  "unread-drop": async (id) => { await api(`/api/unread/${id}`, "DELETE").catch(() => {}); unread = unread.filter((u) => u.id !== id); render(); },
+  "unread-drop": async (id) => { await api(`/api/unread/${id}`, "DELETE").catch(() => {}); unread = unread.filter((u) => u.id !== id); skipped = skipped.filter((u) => u.id !== id); render(); },
   "unread-add": (id) => {
-    const alert = unread.find((u) => u.id === id);
-    openSheet(`<h2>Add this spending</h2><p class="soft">${esc(alert.body)}</p>${field("Amount", moneyInput("amount", 0, "autofocus"))}${field("On what?", `<input name="name" maxlength="80" />`)}${field("Count it as", `<select name="method">${options(Object.entries(METHOD_LABEL), method)}</select>`)}${foot("Add spending")}`, (f) => {
+    const alert = [...unread, ...skipped].find((u) => u.id === id);
+    openSheet(`<h2>Add this alert</h2><p class="soft">${esc(alert.body)}</p>${field("Amount", moneyInput("amount", 0, "autofocus"))}${field("On what?", `<input name="name" maxlength="80" />`)}${field("Count it as", `<select name="method">${options([...Object.entries(METHOD_LABEL), ["deposit", "Money in"]], method)}</select>`)}${foot("Add")}`, (f) => {
       const amount = amountOf(f.get("amount"));
       if (!amount) return "Enter an amount.";
       addSpend({ amount, name: f.get("name"), method: f.get("method"), currency: "KRW", spentAt: alert.receivedAt }).then((ok) => ok && actions["unread-drop"](id));
@@ -1627,10 +1697,22 @@ document.addEventListener("submit", async (e) => {
   } else if (form.id === "auth-form") submitAuth(f);
 });
 
+const SKIPPED = {
+  declined: "The payment was declined.",
+  bank: "A check card payment that sends its own alert, or a move between your own savings.",
+  "card bill": "A card bill payment. Add your card dates in Pay & bills and Payday will count these.",
+  notice: "A notice or advert, not a payment.",
+  "not a payment": "It doesn't look like a payment.",
+};
+function showSkipped() {
+  openSheet(`<h2>Skipped alerts</h2><p class="soft">Payday got these and left them out. They're kept for 30 days. Security codes are never kept.</p>
+    ${skipped.length ? skipped.map((u) => `<div class="skipped"><p>${esc(u.body)}</p><p class="soft">${ago(new Date(`${u.receivedAt}+09:00`).toISOString())}. ${esc(SKIPPED[u.reason] || "")}</p><div class="actions"><button type="button" class="secondary" data-act="unread-add" data-id="${esc(u.id)}">Add it</button><button type="button" class="link" data-act="skip-drop" data-id="${esc(u.id)}">Remove</button></div></div>`).join("") : `<p class="empty">Nothing here.</p>`}
+    <div class="sheet-foot"><button type="button" class="primary" data-sheet="close">Close</button></div>`, () => {});
+}
 function tryAlert(content) {
   const box = $("#alert-result");
   const a = parseAlert(content, nowText(), budget.checkCardDigits);
-  const why = { empty: "Paste an alert first.", security: "Skipped: this has a security code.", declined: "Skipped: this payment was declined.", bank: "Skipped: this is a check card payment that sends its own alert, or a move between your own savings.", notice: "Skipped: this is a notice, not a payment.", "not a payment": "Skipped: this doesn't look like a payment." };
+  const why = { empty: "Paste an alert first.", "card bill": SKIPPED["card bill"], security: "Skipped: this has a security code.", declined: "Skipped: this payment was declined.", bank: "Skipped: this is a check card payment that sends its own alert, or a move between your own savings.", notice: "Skipped: this is a notice, not a payment.", "not a payment": "Skipped: this doesn't look like a payment." };
   if (a.type === "ignore") box.innerHTML = `<p>${why[a.reason]}</p>`;
   else if (a.type === "unread") box.innerHTML = `<p>Payday can't find an amount in this. It would wait on your Today screen for you to add by hand.</p>`;
   else if (a.type === "cardpay") box.innerHTML = `<p>A card bill payment of ${cash(a.amount)}. Payday would mark that bill as paid${calc.cardIsSet(budget) ? "" : ", once you add your card dates in Pay &amp; bills"}.</p>`;
@@ -1669,7 +1751,7 @@ function codeStep(on) {
   $("#code-step").hidden = !on;
   $("#code-links").hidden = !on;
   form.code.value = "";
-  if (!on) return;
+  if (!on) { form.trust.checked = false; return; }
   form.password.type = "password";
   $("#show-password").checked = false;
   $("#code-for").textContent = `Code for ${form.email.value.trim()}`;
@@ -1686,7 +1768,7 @@ async function submitAuth(f) {
   button.textContent = authMode === "login" ? (f.get("code") ? "Checking…" : "Logging in…") : "Creating account…";
   authError("");
   try {
-    const { user } = await api(authMode === "login" ? "/api/login" : "/api/register", "POST", { email: f.get("email"), password: f.get("password"), ...(authMode === "login" ? { code: f.get("code") } : { invite: f.get("invite") }) });
+    const { user } = await api(authMode === "login" ? "/api/login" : "/api/register", "POST", { email: f.get("email"), password: f.get("password"), ...(authMode === "login" ? { code: f.get("code"), trust: f.get("trust") === "on" } : { invite: f.get("invite") }) });
     $("#auth-form").reset();
     codeStep(false);
     history.replaceState(null, "", location.pathname); // an invite link has done its job

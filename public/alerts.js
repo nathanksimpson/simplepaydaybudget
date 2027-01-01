@@ -25,6 +25,12 @@ const CARD_COMPANY = new RegExp([
   `(?:^|\\s)${BANK}${CARD_NUMBER}`, // 삼성1234승인
 ].join("|"), "gi");
 
+// Leftovers that aren't part of a shop's name: (주) and ㈜ mean "Ltd", and some banks end with "구 620",
+// the last digits of the account.
+export const cleanShop = (name) => name
+  .replace(/㈜|\(\s*주\s*\)|주식회사/g, " ").replace(/^주\s+(?=\S)/, "").replace(/\s+구\s?\d{3}$/, "")
+  .replace(/\s+/g, " ").trim();
+
 // Money moving in or out of an account:
 // "입금 62,800원 / 홍길동 → 입출금통장(7393)", "출금 58,900원 / 입출금통장(7393) → 쿠팡",
 // or "하나은행 12/30 14:03 입금 50,000원 홍길동 잔액 80,000원".
@@ -64,7 +70,7 @@ function readTransfer(raw, nowLocal) {
   }
   return {
     type: goesIn ? "deposit" : "spend", transfer: true, amount, currency: "KRW", spentAt: `${date}T${time}`, hasTime,
-    name: name || (goesIn ? "Deposit" : "Transfer"), method: goesIn ? "deposit" : "account", installments: 1, cardDigits: "",
+    name: cleanShop(name) || (goesIn ? "Deposit" : "Transfer"), method: goesIn ? "deposit" : "account", installments: 1, cardDigits: "",
   };
 }
 
@@ -141,7 +147,7 @@ export function parseAlert(rawText, nowLocal, checkDigits = "") {
   const looksCheck = /체크/.test(text) || (checkDigits && original.includes(checkDigits));
 
   // Whatever is left once the known words are gone is the shop name.
-  const name = (kakao && tidyShop(kakao[1])) || text
+  const rawName = (kakao && tidyShop(kakao[1])) || text
     .replace(CARD_COMPANY, " ")
     .replace(/[가-힣*]*\*[가-힣*]*\s*(님|고객님)?(께서)?/g, " ")
     .replace(/[가-힣]{2,4}님(께서)?/g, " ")
@@ -152,6 +158,7 @@ export function parseAlert(rawText, nowLocal, checkDigits = "") {
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 80);
+  const name = cleanShop(rawName);
 
   return {
     type: cancelled ? "cancel" : "spend",

@@ -32,7 +32,7 @@ export function matchBills(spending, bills, payday, income = false) {
   const ask = [];
   const settle = (item, bill, day, auto) => {
     taken.add(`${bill.id}|${ymd(day)}`);
-    result.set(item.id, { ...item, method: "bill", paidWith: item.method, bill, billDay: ymd(day), auto });
+    result.set(item.id, { ...item, method: "bill", paidWith: item.method === "moved" ? "account" : item.method, bill, billDay: ymd(day), auto });
   };
   const nearest = (item, bill) => {
     const spent = parseYMD(item.spentAt);

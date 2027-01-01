@@ -1,7 +1,7 @@
 import { AUTH_COLUMNS, AUTH_SCHEMA, fromAnotherSite, getSessionUser, handleAccount, handlePublicAuth, withProtection } from "./auth.js";
 import { BUDGETS_SCHEMA, MAIN, findBudget, handleBudgets, readExtra, writeExtra } from "./budgets.js";
 import { handlePeople } from "./people.js";
-import { COPY_OLD_KEYS, SPENDING_SCHEMA, handleAlert, handleAlertKey, handleDismissUnread, handleSpending } from "./spending.js";
+import { COPY_OLD_KEYS, TIDY_OLD_ALERTS, SPENDING_SCHEMA, handleAlert, handleAlertKey, handleDismissUnread, handleSpending } from "./spending.js";
 var __defProp = Object.defineProperty;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
 
@@ -946,7 +946,7 @@ CREATE INDEX IF NOT EXISTS idx_preview_incomes_user ON preview_incomes(user_id);
 CREATE INDEX IF NOT EXISTS idx_preview_expenses_user ON preview_expenses(user_id);
 `;
 // Raise this number whenever the tables or columns below change. It makes the setup run once more.
-var SCHEMA_VERSION = "11";
+var SCHEMA_VERSION = "12";
 var databaseReady = false;
 // Every column added since the first version: table, column, type.
 var ADDED_COLUMNS = [
@@ -974,6 +974,9 @@ var ADDED_COLUMNS = [
   ["budgets", "check_card_digits", "TEXT NOT NULL DEFAULT ''"],
   ["spending", "bill_id", "TEXT NOT NULL DEFAULT ''"],
   ["spending", "covers", "TEXT NOT NULL DEFAULT '[]'"], // which purchases an early card payment was for
+  ["spending", "note", "TEXT NOT NULL DEFAULT ''"],
+  ["spending", "other_budget", "TEXT NOT NULL DEFAULT ''"], // for a transfer between your budgets: the other one
+  ["unread_alerts", "reason", "TEXT NOT NULL DEFAULT ''"], // why an alert was skipped. Empty: it couldn't be read
   ["spending", "budget_id", "TEXT NOT NULL DEFAULT 'main'"],
   ["alert_keys", "budget_id", "TEXT NOT NULL DEFAULT 'main'"],
   ["unread_alerts", "budget_id", "TEXT NOT NULL DEFAULT 'main'"],
@@ -998,6 +1001,7 @@ async function applySchema(db, from) {
     if (!have.has(`${table}.${column}`)) await addColumnIfMissing(db, table, column, definition);
   }
   if (from < 10) await db.batch(COPY_OLD_KEYS.map((sql) => db.prepare(sql)));
+  if (from < 12) await db.batch(TIDY_OLD_ALERTS.map((sql) => db.prepare(sql)));
 }
 __name(applySchema, "applySchema");
 async function addColumnIfMissing(db, table, column, definition) {

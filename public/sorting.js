@@ -42,7 +42,7 @@ export function makeSorter(spending, known) {
 export function repeats(spending, sinceDate, limit = 4) {
   const seen = new Map();
   for (const item of spending) {
-    if (item.source !== "typed" || !item.name || item.method === "bill" || item.method === "deposit" || item.method === "cardpay" || item.spentAt < sinceDate) continue;
+    if (item.source !== "typed" || !item.name || item.method === "bill" || item.method === "deposit" || item.method === "cardpay" || item.method === "moved" || item.spentAt < sinceDate) continue;
     const key = `${squash(item.name)}|${item.amount}|${item.currency}`;
     const entry = seen.get(key);
     if (entry) entry.times += 1;
@@ -56,7 +56,7 @@ export function monthSummary(spending, month, sorter, convert, untilDay = 31) {
   const groups = new Map();
   let total = 0;
   for (const item of spending) {
-    if (!item.spentAt.startsWith(month) || item.method === "bill" || item.method === "deposit" || item.method === "cardpay" || Number(item.spentAt.slice(8, 10)) > untilDay) continue;
+    if (!item.spentAt.startsWith(month) || item.method === "bill" || item.method === "deposit" || item.method === "cardpay" || item.method === "moved" || Number(item.spentAt.slice(8, 10)) > untilDay) continue;
     const value = convert(item.amount, item.currency) ?? 0;
     const id = sorter(item);
     const group = groups.get(id) || { id, amount: 0, items: [] };

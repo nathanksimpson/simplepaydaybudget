@@ -242,6 +242,10 @@ export function calculate(budget, spending, rates, today, endDate = null) {
       if (!clock || item.spentAt >= clock) fromAccount -= inMain(item.amount, item.currency);
       continue;
     }
+    if (item.method === "moved") { // to another of your budgets: gone from this one, but not spent
+      if (!clock || item.spentAt >= clock) fromAccount += inMain(item.amount, item.currency);
+      continue;
+    }
     if (item.method === "cardpay") { // paying the card: money out, but the purchases were the spending
       if (cardIsSet(budget) && (!clock || item.spentAt >= clock)) fromAccount += inMain(item.amount, item.currency);
       continue;

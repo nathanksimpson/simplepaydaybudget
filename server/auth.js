@@ -1,6 +1,13 @@
 // Everything about who you are: passwords, lockouts, two-step codes, recovery codes, devices, invites.
 
 export const AUTH_SCHEMA = `
+CREATE TABLE IF NOT EXISTS trusted_devices (
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS login_limits (
   key TEXT PRIMARY KEY,
   fails INTEGER NOT NULL DEFAULT 0,
@@ -154,11 +161,12 @@ function cookieFor(url, token, days = SESSION_DAYS) {
   return `${cookieName(url)}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${days * 86400}${url.protocol === "https:" ? "; Secure" : ""}`;
 }
 const dropOldCookie = (url) => (url.protocol === "https:" ? [`${OLD_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure`] : []);
+const readCookies = (request) => new Map((request.headers.get("cookie") ?? "").split(";").map((part) => {
+  const at = part.indexOf("=");
+  return [part.slice(0, at).trim(), part.slice(at + 1).trim()];
+}));
 function readToken(request, url) {
-  const jar = new Map((request.headers.get("cookie") ?? "").split(";").map((part) => {
-    const at = part.indexOf("=");
-    return [part.slice(0, at).trim(), part.slice(at + 1).trim()];
-  }));
+  const jar = readCookies(request);
   return { token: jar.get(cookieName(url)) || jar.get(OLD_COOKIE) || "", old: !jar.get(cookieName(url)) };
 }
 function deviceName(request) {
@@ -170,9 +178,30 @@ function deviceName(request) {
 // The same scrambling the first version used, so everyone who was logged in stays logged in.
 const tokenHash = (env, url, token) => sha(`${serverSecret(env, url)}:${token}`);
 
-async function startSession(request, env, userId) {
+// "Don't ask again on this device": a second cookie that stands in for the code, never for the password.
+// It belongs to one person and one browser, and stops working after 30 days, or when that device is logged
+// out from Settings, or when the password or two-step login changes.
+const TRUST_DAYS = 30;
+const trustName = (url) => `${url.protocol === "https:" ? "__Host-" : ""}payday_trusted`;
+async function isTrusted(request, env, url, userId) {
+  const token = readCookies(request).get(trustName(url));
+  if (!token || token.length !== 64) return null;
+  const tokenKey = await secretHash(env, url, `trust:${userId}`, token);
+  return (await env.DB.prepare("SELECT token_hash FROM trusted_devices WHERE token_hash = ? AND user_id = ? AND expires_at > ?").bind(tokenKey, userId, nowIso()).first())?.token_hash ?? null;
+}
+async function trustDevice(env, url, userId, sessionId) {
+  const token = hex(crypto.getRandomValues(new Uint8Array(32)));
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM trusted_devices WHERE expires_at < ?").bind(nowIso()),
+    env.DB.prepare("INSERT INTO trusted_devices (token_hash, user_id, session_id, expires_at) VALUES (?, ?, ?, ?)")
+      .bind(await secretHash(env, url, `trust:${userId}`, token), userId, sessionId, new Date(Date.now() + TRUST_DAYS * 86400000).toISOString()),
+  ]);
+  return `${trustName(url)}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${TRUST_DAYS * 86400}${url.protocol === "https:" ? "; Secure" : ""}`;
+}
+export const forgetTrust = (env, userId) => env.DB.prepare("DELETE FROM trusted_devices WHERE user_id = ?").bind(userId);
+
+async function startSession(request, env, userId, id = crypto.randomUUID()) {
   const url = new URL(request.url);
-  const id = crypto.randomUUID();
   const token = `${id}.${hex(crypto.getRandomValues(new Uint8Array(32)))}`;
   const expires = new Date(Date.now() + SESSION_DAYS * 86400000).toISOString();
   await env.DB.batch([
@@ -283,7 +312,12 @@ async function login(request, env, url, body) {
   if (!user || !right || email === RETIRED_EMAIL) return fail("Email or password is incorrect.", 401);
   await forgetTries(env, url, keys);
 
-  if (user.totp_secret) {
+  const sessionId = crypto.randomUUID();
+  const extra = [];
+  const trusted = user.totp_secret ? await isTrusted(request, env, url, user.id) : null;
+  // Keep the link between the trust and the newest login, so logging that device out ends both.
+  if (trusted) await env.DB.prepare("UPDATE trusted_devices SET session_id = ? WHERE token_hash = ?").bind(sessionId, trusted).run();
+  if (user.totp_secret && !trusted) {
     const code = String(body.code ?? "").replace(/\s/g, "");
     if (!code) return fail("Enter the code from your authenticator app.", 401, { needsCode: true });
     const codeKey = [["code", user.id]];
@@ -294,8 +328,9 @@ async function login(request, env, url, body) {
     const claimed = step ? await env.DB.prepare("UPDATE users SET totp_last_step = ? WHERE id = ? AND totp_last_step < ?").bind(step, user.id, step).run() : null;
     if (!claimed?.meta.changes) return fail("That code didn't work. Wait for the next one and try again.", 401, { needsCode: true });
     await forgetTries(env, url, codeKey);
+    if (body.trust === true) extra.push(await trustDevice(env, url, user.id, sessionId));
   }
-  return reply({ user: publicUser({ ...user, admin: user.is_admin, twoStep: user.totp_secret, hasRecovery: user.recovery_hash, notice: user.notice && JSON.parse(user.notice) }) }, 200, await startSession(request, env, user.id));
+  return reply({ user: publicUser({ ...user, admin: user.is_admin, twoStep: user.totp_secret, hasRecovery: user.recovery_hash, notice: user.notice && JSON.parse(user.notice) }) }, 200, [...await startSession(request, env, user.id, sessionId), ...extra]);
 }
 const publicUser = (u) => ({ id: u.id, email: u.email, admin: Boolean(u.admin), twoStep: Boolean(u.twoStep), hasRecovery: Boolean(u.hasRecovery), notice: u.notice ?? null });
 
@@ -346,7 +381,7 @@ async function recover(request, env, url, body) {
   const done = await env.DB.prepare("UPDATE users SET password_hash = ?, totp_secret = NULL, totp_pending = NULL, recovery_hash = NULL WHERE id = ? AND recovery_hash = ?")
     .bind(await hashPassword(String(body.next)), user.id, user.recovery_hash).run();
   if (!done.meta.changes) return fail("That recovery code has already been used.", 401);
-  await env.DB.batch([fresh.statement, env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(user.id)]);
+  await env.DB.batch([fresh.statement, env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(user.id), forgetTrust(env, user.id)]);
   await forgetTries(env, url, [...keys, ["code", user.id]]);
   return reply({ user: publicUser({ ...user, admin: user.is_admin, hasRecovery: true }), recoveryCode: fresh.code }, 200, await startSession(request, env, user.id));
 }
@@ -369,6 +404,7 @@ async function useResetLink(request, env, url, body) {
   await env.DB.batch([
     env.DB.prepare("UPDATE users SET password_hash = ?, notice = ? WHERE id = ?").bind(await hashPassword(String(body.next)), JSON.stringify({ kind: "password", at: nowIso() }), link.user_id),
     env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(link.user_id),
+    forgetTrust(env, link.user_id),
   ]);
   return reply({ ok: true });
 }
@@ -425,10 +461,10 @@ export async function handleAccount(request, env, user) {
   }
   if (request.method === "DELETE" && path.startsWith("/api/devices")) {
     const id = path.slice("/api/devices/".length);
-    const which = id
-      ? env.DB.prepare("DELETE FROM sessions WHERE user_id = ? AND id = ?").bind(user.id, id)
-      : env.DB.prepare("DELETE FROM sessions WHERE user_id = ? AND id <> ?").bind(user.id, user.sessionId);
-    await which.run();
+    // A device you log out here has to give a code again, even if it was trusted.
+    await env.DB.batch(id
+      ? [env.DB.prepare("DELETE FROM sessions WHERE user_id = ? AND id = ?").bind(user.id, id), env.DB.prepare("DELETE FROM trusted_devices WHERE user_id = ? AND session_id = ?").bind(user.id, id)]
+      : [env.DB.prepare("DELETE FROM sessions WHERE user_id = ? AND id <> ?").bind(user.id, user.sessionId), env.DB.prepare("DELETE FROM trusted_devices WHERE user_id = ? AND session_id <> ?").bind(user.id, user.sessionId)]);
     return reply({ ok: true });
   }
 
@@ -441,6 +477,7 @@ export async function handleAccount(request, env, user) {
     await env.DB.batch([
       env.DB.prepare("UPDATE users SET password_hash = ? WHERE id = ?").bind(await hashPassword(String(body.next)), user.id),
       env.DB.prepare("DELETE FROM sessions WHERE user_id = ? AND id <> ?").bind(user.id, user.sessionId),
+      forgetTrust(env, user.id),
     ]);
     return reply({ ok: true });
   }
@@ -475,13 +512,14 @@ export async function handleAccount(request, env, user) {
     await env.DB.batch([
       env.DB.prepare("UPDATE users SET totp_secret = totp_pending, totp_pending = NULL, totp_last_step = ? WHERE id = ?").bind(step, user.id),
       ...(fresh ? [fresh.statement] : []),
+      forgetTrust(env, user.id),
     ]);
     return reply({ ok: true, recoveryCode: fresh?.code ?? null });
   }
   if (is("POST", "/api/two-step/off")) {
     const wrong = await confirmPassword(env, url, user, (await readBody(request)).password);
     if (wrong) return wrong;
-    await env.DB.prepare("UPDATE users SET totp_secret = NULL, totp_pending = NULL WHERE id = ?").bind(user.id).run();
+    await env.DB.batch([env.DB.prepare("UPDATE users SET totp_secret = NULL, totp_pending = NULL WHERE id = ?").bind(user.id), forgetTrust(env, user.id)]);
     return reply({ ok: true });
   }
 
