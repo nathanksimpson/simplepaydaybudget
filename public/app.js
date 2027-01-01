@@ -348,13 +348,16 @@ function strip(result) {
   return `<div class="strip" aria-hidden="true">${html}</div><div class="strip-ends"><span>Today</span><span>Payday, ${dateLabel(result.payday)}</span></div>`;
 }
 
+const unreadHtml = () => (unread.length
+    ? `<section class="section"><h2>Alerts Payday couldn't read</h2>${unread.map((u) => `<div class="row"><span class="text"><span>${esc(u.body)}</span></span><button class="secondary" data-act="unread-add" data-id="${esc(u.id)}">Add</button><button class="link" data-act="unread-drop" data-id="${esc(u.id)}">Dismiss</button></div>`).join("")}</section>`
+    : "");
 function renderToday() {
   const r = calc.calculate(budget, counted, rates, today());
   const started = Boolean(r.payday);
   $("#quick").hidden = $("#figures").hidden = !started || r.balanceIsOld;
   $("#screen-today .two").hidden = !started;
   $("#hero").innerHTML = heroHtml(r);
-  if (!started) { $("#unread").innerHTML = ""; return; }
+  if (!started) { $("#unread").innerHTML = unreadHtml(); return; } // alerts can arrive before a budget is set up
 
   $$("[data-method]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.method === method)));
   renderQuick();
@@ -377,9 +380,7 @@ function renderToday() {
       return `<div class="ask"><p>Was <strong>${esc(item.name || "this")}</strong>, ${cash(item.amount, item.currency)}, your <strong>${esc(bill.name || "Unnamed")}</strong> bill?${same ? "" : ` It's listed as ${cash(bill.amount, bill.currency)}.`}</p><div class="actions"><button class="primary" data-act="is-bill" data-id="${esc(item.id)}" data-bill="${esc(bill.id)}">${same ? "Yes" : `Yes, update it to ${cash(item.amount, item.currency)}`}</button><button class="secondary" data-act="not-bill" data-id="${esc(item.id)}">No</button></div></div>`;
     }),
   ].join("");
-  $("#unread").innerHTML = notes + (unread.length
-    ? `<section class="section"><h2>Alerts Payday couldn't read</h2>${unread.map((u) => `<div class="row"><span class="text"><span>${esc(u.body)}</span></span><button class="secondary" data-act="unread-add" data-id="${esc(u.id)}">Add</button><button class="link" data-act="unread-drop" data-id="${esc(u.id)}">Dismiss</button></div>`).join("")}</section>`
-    : "");
+  $("#unread").innerHTML = notes + unreadHtml();
   $("#spending").innerHTML = spendingHtml(r);
   $("#upcoming").innerHTML = upcomingHtml(r);
 }
