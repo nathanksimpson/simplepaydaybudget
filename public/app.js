@@ -1019,7 +1019,7 @@ function payCardBill(key) {
   let picking = open.length > 0 && !closed; // after closing, people usually pay the whole thing
   const day = calc.ymd(b.due < today() ? b.due : today());
   openSheet(`<h2>${closed ? "Mark as paid" : "Paid early"}</h2><p class="soft">For the card bill due ${dateLabel(b.due)}. It comes off your balance, unless you've updated your balance since.</p>
-    ${open.length ? `<div class="segment" role="group" aria-label="What did you pay?"><button type="button" data-pay="pick">Certain purchases</button><button type="button" data-pay="amount">${closed ? "Whole bill or an amount" : "An amount"}</button></div>
+    ${open.length ? `<div class="segment" role="group" aria-label="What did you pay?"><button type="button" data-pay="pick">Certain purchases</button><button type="button" data-pay="amount">${closed ? "Whole bill" : "An amount"}</button></div>
     <div data-pay-panel="pick" data-checklist><div class="check-row"><label><input type="checkbox" data-check-all /><span class="soft">All of them</span></label></div>
       ${open.map(({ item, share, part }) => `<div class="check-row"><label><input type="checkbox" data-check="${esc(item.id)}" /><span class="text"><span>${esc(item.name || "Spending")}</span><span class="soft">${dayLabel(calc.parseYMD(item.spentAt))}${item.installments > 1 ? `, payment ${part} of ${item.installments}` : ""}</span></span><span class="num">${cash(share)}</span></label></div>`).join("")}</div>` : ""}
     <div data-pay-panel="amount">${field(`Amount (${budget.displayCurrency})`, moneyInput("amount", closed ? cents(b.remaining) : 0))}</div>
