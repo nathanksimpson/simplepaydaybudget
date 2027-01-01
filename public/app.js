@@ -1172,13 +1172,19 @@ function editSpend(id) {
     <div class="pair">${field("Amount", moneyInput("amount", item.amount))}${field("Currency", currencySelect("currency", item.currency))}</div>
     <div class="grid2">${field("Date", `<input type="date" name="date" value="${item.spentAt.slice(0, 10)}" max="${calc.ymd(today())}" />`)}${field("Time", `<input type="time" name="time" value="${item.spentAt.slice(11, 16)}" />`)}</div>
     ${cardPay ? `<input type="hidden" name="method" value="cardpay" />` : moneyIn ? (matched ? field("Count it as", `<select name="method">${options([["bill", `Your ${matched.name}`], ["deposit", "Extra money in"]], "bill")}</select>`, "It's already in your listed income, so it's counted once.") : `<input type="hidden" name="method" value="deposit" />`) : `${field("Category", `<select name="category">${options([["", autoName ? `Automatic (${autoName})` : "Not sorted"], ...categories(budget, "expense").map((c) => [c.id, c.name])], item.category)}</select>`, item.name ? "Your choice is remembered for this shop." : "")}
-    ${field("Count it as", `<select name="method">${options([...Object.entries(METHOD_LABEL), ...(budgets.length > 1 || item.method === "moved" ? [["moved", `Moved to ${budgetName(item.otherBudget) || "another budget"}, not spending`]] : [])], matched ? "bill" : item.method)}</select>`, matched ? `Matched to your ${esc(matched.name)} bill, so it isn't counted twice. If that's wrong, choose how you paid.` : "Choose “Already in your bills” if this pays a bill you've listed, so it isn't counted twice.")}
+    ${budget.expenses.length ? field("Pays one of your bills?", `<select name="bill">${options([["", "No"], ...budget.expenses.map((b) => [b.id, b.name || "Unnamed"])], matched?.id || "")}</select>`, matched ? "So it isn't counted twice." : "Choose the bill and it's counted once. Card charges from this shop are then recognised each month.") : ""}
+    ${field("Count it as", `<select name="method">${options([...Object.entries(METHOD_LABEL).filter(([id]) => id !== "bill" || item.method === "bill"), ...(budgets.length > 1 || item.method === "moved" ? [["moved", `Moved to ${budgetName(item.otherBudget) || "another budget"}, not spending`]] : [])], item.method)}</select>`)}
     ${field("Credit card payments", `<select name="installments">${options(Array.from({ length: 24 }, (_, i) => [i + 1, i ? `${i + 1} months` : "All at once"]), item.installments)}</select>`)}`}
     ${budgets.length > 1 ? field("Budget", `<select name="budget">${options(budgets.map((b) => [b.id, b.name]), budgetId)}</select>`) : ""}
     ${foot("Save", "Delete")}`, (f) => {
     const next = { ...item, name: f.get("name").trim(), note: f.get("note").trim(), amount: amountOf(f.get("amount")), currency: f.get("currency"), method: f.get("method"), installments: Number(f.get("installments")) || 1, category: f.get("category") || "" };
     // Leaving a matched purchase alone keeps the match. Changing it means "this isn't a bill".
-    if (matched) Object.assign(next, next.method === "bill" ? { method: item.method, billId: item.billId } : { billId: "none" });
+    if (moneyIn && matched) Object.assign(next, next.method === "bill" ? { method: item.method, billId: item.billId } : { billId: "none" });
+    const pays = f.get("bill");
+    if (pays != null && pays !== (matched?.id || "")) {
+      next.billId = pays || "none";
+      if (pays && next.method === "bill") next.method = "account";
+    }
     if (!next.amount) return "Enter an amount.";
     if (!f.get("date")) return "Pick a date.";
     const sameMinute = `${f.get("date")}T${f.get("time") || "12:00"}` === item.spentAt.slice(0, 16);
@@ -1194,7 +1200,9 @@ function editSpend(id) {
       }).catch((error) => showError(error.message));
       return;
     }
-    updateSpend(next).catch((error) => showError(error.message));
+    updateSpend(next).then(() => {
+      if (pays && !counted.find((s) => s.id === id)?.bill) toast("That bill has no date close to this purchase, so it still counts as spending");
+    }).catch((error) => showError(error.message));
   });
   onDelete(() => removeSpend(id));
 }

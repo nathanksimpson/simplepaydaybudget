@@ -127,3 +127,11 @@ test("saved, sent back, and kept when an older copy of the page saves without it
   }
   assert.equal(cleanBudget({ expenses: [{ name: "Old", amount: 1 }] }).expenses[0].paidWith, "account");
 });
+test("a charge you link by hand counts once, even well off its usual date, and is known next month", () => {
+  const phone = due("p", "Phone", 45000, "2026-11-08");
+  const linked = buy("KT통신요금", 48300, "2027-01-20", { billId: "p" });
+  const r = go({ expenses: [phone] }, [linked], D(2027, 1, 21));
+  assert.deepEqual([bill(r, "2027-02-12").amount, bill(r, "2027-02-12").expected.length], [48300, 0]);
+  const later = go({ expenses: [phone] }, [buy("KT통신요금", 51000, "2027-02-08"), linked], D(2027, 2, 9));
+  assert.deepEqual([later.ask.length, bill(later, "2027-03-12").amount], [0, 51000]);
+});

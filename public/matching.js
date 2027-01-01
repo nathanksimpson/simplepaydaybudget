@@ -52,9 +52,9 @@ export function matchBills(spending, bills, payday, income = false, convert = nu
       exact: same,
     };
   };
-  const nearest = (item, bill) => {
+  const nearest = (item, bill, apart = DAYS_APART) => {
     const spent = parseYMD(item.spentAt);
-    return occurrences(bill.dueDate, bill.recurring, addDays(spent, -DAYS_APART), addDays(spent, DAYS_APART + 1))
+    return occurrences(bill.dueDate, bill.recurring, addDays(spent, -apart), addDays(spent, apart + 1))
       // A due date after payday belongs to the next pay period, but this money has gone now.
       .filter((d) => !taken.has(`${bill.id}|${ymd(d)}`) && !(payday && d >= payday && !byCard(item, bill)))
       .sort((a, b) => Math.abs(daysBetween(spent, a)) - Math.abs(daysBetween(spent, b)))[0];
@@ -62,7 +62,8 @@ export function matchBills(spending, bills, payday, income = false, convert = nu
   const oldestFirst = [...spending].reverse().filter((s) => s.method !== "bill" && s.method !== "cardpay" && (s.method === "deposit") === income && s.billId !== "none" && s.installments <= 1);
   for (const item of oldestFirst) { // what you've confirmed goes first
     const bill = item.billId && bills.find((b) => b.id === item.billId);
-    const day = bill && nearest(item, bill);
+    // You said so yourself, so a card charge can be further from its usual date.
+    const day = bill && (nearest(item, bill) || (byCard(item, bill) && nearest(item, bill, 15)));
     if (day) settle(item, bill, day, false);
   }
   for (const item of oldestFirst) {
