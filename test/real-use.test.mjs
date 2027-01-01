@@ -43,19 +43,19 @@ async function twoBudgets() {
 const OUT = ["출금 20,000원", "입출금통장(1111) → 카카오뱅크"];
 const IN = ["입금 20,000원", "SIMPSONNAT → 입출금통장(7393)"];
 for (const first of ["out", "in"]) {
-  test(`money moved between your budgets isn't spending (${first} arrives first)`, async () => {
+  test(`money moved between your budgets is linked, and counts as spending (${first} arrives first)`, async () => {
     const s = await twoBudgets();
     const steps = [() => s.phone(s.main, ...OUT), () => s.phone(s.dating, ...IN)];
     for (const step of first === "out" ? steps : steps.reverse()) assert.equal((await step()).result, "added");
     const a = (await s.me.get("/api/spending")).spending[0];
     const b = (await s.me.get(`/api/spending${s.q}`)).spending[0];
-    assert.deepEqual([a.method, a.otherBudget, b.method, b.otherBudget], ["moved", s.id, "deposit", "main"]);
+    assert.deepEqual([a.method, a.otherBudget, b.method, b.otherBudget], ["account", s.id, "deposit", "main"]);
   });
 }
 test("both halves arriving at the same moment still pair up", async () => {
   const s = await twoBudgets();
   await Promise.all([s.phone(s.main, ...OUT), s.phone(s.dating, ...IN)]);
-  assert.equal((await s.me.get("/api/spending")).spending[0].method, "moved");
+  assert.equal((await s.me.get("/api/spending")).spending[0].otherBudget, s.id);
 });
 test("a card purchase, another amount or the same budget is never taken for a transfer", async () => {
   const s = await twoBudgets();
@@ -68,11 +68,17 @@ test("a card purchase, another amount or the same budget is never taken for a tr
 test("one deposit only pairs with one transfer", async () => {
   const s = await twoBudgets();
   await s.phone(s.main, ...OUT); await s.phone(s.main, "출금 20,000원", "입출금통장(1111) → 김철수"); await s.phone(s.dating, ...IN);
-  assert.deepEqual((await s.me.get("/api/spending")).spending.map((x) => x.method).sort(), ["account", "moved"]);
+  assert.deepEqual((await s.me.get("/api/spending")).spending.map((x) => x.otherBudget).sort(), ["", s.id]);
 });
 const plan = { currentBalance: 100000, displayCurrency: "KRW", savingsGoalEnabled: false, savingsGoal: 0, scheduleMode: "manual", manualDate: "2026-07-11", incomes: [], expenses: [], balanceSetAt: "2026-07-01T09:00:00", balancePaidIds: [], cardPaymentDay: 0, cardClosingDay: 31 };
 const moved = { id: "m", name: "Dating", amount: 20000, currency: "KRW", spentAt: "2026-07-01T12:00:00", method: "moved", installments: 1, billId: "", source: "alert" };
-test("a moved amount leaves the balance, but isn't today's spending or in the month's total", () => {
+test("a transfer counts as spending by default", () => {
+  const spent = { ...moved, method: "account", otherBudget: "x" };
+  const r = calculate(plan, [spent], null, new Date(2026, 6, 1));
+  assert.deepEqual([r.balanceNow, r.spentToday], [80000, 20000]);
+  assert.equal(monthSummary([spent], "2026-07", () => "", (x) => x).total, 20000);
+});
+test("one you mark as not spending leaves the balance, but isn't today's spending or in the month's total", () => {
   const r = calculate(plan, [moved], null, new Date(2026, 6, 1));
   assert.deepEqual([r.balanceNow, r.spentToday, r.leftToday], [80000, 0, 8000]);
   assert.equal(monthSummary([moved], "2026-07", () => "", (x) => x).total, 0);
@@ -214,5 +220,5 @@ test("the upgrade fixes past transfers and names once, and leaves everything els
   const again = await setup(s.db);
   await again.browser().get("/api/me"); // the first visit runs the upgrade
   const rows = Object.fromEntries(s.db.prepare("SELECT id, name, method, other_budget AS o FROM spending").all().map((r) => [r.id, [r.name, r.method, r.o]]));
-  assert.deepEqual(rows, { out: ["Dinner", "moved", s.id], in: ["SIMPSONNAT", "deposit", "main"], later: ["홍길동", "account", ""], shop: ["한산디엠씨", "account", ""], typed: ["주 메모 구 620", "account", ""] });
+  assert.deepEqual(rows, { out: ["Dinner", "account", s.id], in: ["SIMPSONNAT", "deposit", "main"], later: ["홍길동", "account", ""], shop: ["한산디엠씨", "account", ""], typed: ["주 메모 구 620", "account", ""] });
 });

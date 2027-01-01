@@ -61,7 +61,10 @@
           <button data-screen="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>Settings</button>
         </nav>
         <p class="save" id="save-status" role="status"></p>
-        <button id="bell" class="bell" data-act="notices" aria-label="Notifications"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 17V11a6 6 0 0 1 12 0v6l1.5 2h-15zM10 21.5h4"/></svg><b hidden></b></button>
+        <div class="bell-wrap">
+          <button id="bell" class="bell" data-act="notices" aria-label="Notifications" aria-haspopup="menu" aria-expanded="false" aria-controls="bell-menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 17V11a6 6 0 0 1 12 0v6l1.5 2h-15zM10 21.5h4"/></svg><b hidden></b></button>
+          <div id="bell-menu" class="menu" role="menu" aria-label="Notifications" hidden></div>
+        </div>
       </header>
       <p class="notice" id="demo-note" hidden>These are sample numbers. Nothing you change here is saved. <button class="link" data-act="leave-demo">Log in or create an account</button></p>
       <p class="notice bad" id="app-error" role="alert" hidden></p>

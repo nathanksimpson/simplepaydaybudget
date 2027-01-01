@@ -310,15 +310,19 @@ function renderBell() {
   $("b", bell).textContent = fresh > 9 ? "9+" : fresh || "";
   $("b", bell).hidden = !fresh;
 }
-function showNotices() {
+function bellMenu(open = $("#bell-menu").hidden, focus = false) {
+  const menu = $("#bell-menu");
+  const bell = $("#bell");
+  if (!open) return closeMenu(bell, menu, focus);
   const list = notices();
   const seen = seenNotices();
-  openSheet(`<h2>Notifications</h2>
-    ${list.length ? `<div>${list.map((n, i) => `<button type="button" class="row" data-notice="${i}"><span class="text"><span>${esc(n.title)}${seen.has(n.id) ? "" : ` <span class="new-tag">New</span>`}</span><span class="soft">${esc(n.about)}</span></span>${GO}</button>`).join("")}</div>` : `<p class="empty">Nothing needs you right now.</p>`}
-    <div class="sheet-foot"><button type="button" class="primary" data-sheet="close">Close</button></div>`, () => {});
-  $$("#sheet [data-notice]").forEach((b) => { b.onclick = () => { closeSheet(); list[Number(b.dataset.notice)].run(); }; });
+  menu.innerHTML = `<h2>Notifications</h2>${list.length ? `<div class="menu-list">${list.map((n, i) => `<button type="button" role="menuitem" data-notice="${i}"><span><span class="menu-title">${esc(n.title)}${seen.has(n.id) ? "" : ` <span class="new-tag">New</span>`}</span>${n.about ? `<span class="soft">${esc(n.about)}</span>` : ""}</span>${GO}</button>`).join("")}</div>` : `<p class="empty">Nothing needs you right now.</p>`}`;
+  menu.hidden = false;
+  bell.setAttribute("aria-expanded", "true");
+  $$("[data-notice]", menu).forEach((b) => { b.onclick = () => list[Number(b.dataset.notice)].run(); }); // the tap also closes the menu
   remember(seenKey(), JSON.stringify(list.map((n) => n.id)));
   renderBell();
+  if (focus) $("button", menu)?.focus();
 }
 const GO = `<svg class="go" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>`;
 
@@ -531,7 +535,7 @@ function spendingHtml(r) {
     }
     const moneyIn = s.method === "deposit" || s.paidWith === "deposit";
     const other = esc(budgetName(s.otherBudget) || "another budget");
-    const about = [s.method === "cardpay" ? "Not counted as spending" : s.method === "moved" ? `Moved to ${other}, not spending` : moneyIn ? (s.bill ? `Your ${esc(s.bill.name)}, counted once` : s.otherBudget ? `Moved from ${other}` : "Money in") : s.bill ? `Paid your ${esc(s.bill.name)} bill` : METHOD_LABEL[s.method], s.installments > 1 ? `${s.installments} payments` : "", s.source === "alert" ? "from an alert" : ""].filter(Boolean).join(", ");
+    const about = [s.method === "cardpay" ? "Not counted as spending" : s.method === "moved" ? `Moved to ${other}, not spending` : moneyIn ? (s.bill ? `Your ${esc(s.bill.name)}, counted once` : s.otherBudget ? `Moved from ${other}` : "Money in") : s.bill ? `Paid your ${esc(s.bill.name)} bill` : s.method === "account" && s.otherBudget ? `Moved to ${other}` : METHOD_LABEL[s.method], s.installments > 1 ? `${s.installments} payments` : "", s.source === "alert" ? "from an alert" : ""].filter(Boolean).join(", ");
     html += `<button class="row${s.id === newest ? " is-new" : ""}" data-act="edit-spend" data-id="${esc(s.id)}"><span class="text"><span>${esc(s.name || "Spending")}</span>${noteLine(s)}<span class="soft">${about}</span></span><span class="amount num">${moneyIn ? "+" : ""}${cash(s.amount, s.currency)}</span></button>`;
   }
   if (list.length < spending.length) html += `<button class="link" style="margin-top:14px" data-act="go-spending">See all spending</button>`;
@@ -1140,7 +1144,7 @@ function editSpend(id) {
     <div class="pair">${field("Amount", moneyInput("amount", item.amount))}${field("Currency", currencySelect("currency", item.currency))}</div>
     <div class="grid2">${field("Date", `<input type="date" name="date" value="${item.spentAt.slice(0, 10)}" max="${calc.ymd(today())}" />`)}${field("Time", `<input type="time" name="time" value="${item.spentAt.slice(11, 16)}" />`)}</div>
     ${cardPay ? `<input type="hidden" name="method" value="cardpay" />` : moneyIn ? (matched ? field("Count it as", `<select name="method">${options([["bill", `Your ${matched.name}`], ["deposit", "Extra money in"]], "bill")}</select>`, "It's already in your listed income, so it's counted once.") : `<input type="hidden" name="method" value="deposit" />`) : `${field("Category", `<select name="category">${options([["", autoName ? `Automatic (${autoName})` : "Not sorted"], ...categories(budget, "expense").map((c) => [c.id, c.name])], item.category)}</select>`, item.name ? "Your choice is remembered for this shop." : "")}
-    ${field("Count it as", `<select name="method">${options([...Object.entries(METHOD_LABEL), ...(budgets.length > 1 || item.method === "moved" ? [["moved", `Moved to ${budgetName(item.otherBudget) || "another budget"}`]] : [])], matched ? "bill" : item.method)}</select>`, matched ? `Matched to your ${esc(matched.name)} bill, so it isn't counted twice. If that's wrong, choose how you paid.` : "Choose “Already in your bills” if this pays a bill you've listed, so it isn't counted twice.")}
+    ${field("Count it as", `<select name="method">${options([...Object.entries(METHOD_LABEL), ...(budgets.length > 1 || item.method === "moved" ? [["moved", `Moved to ${budgetName(item.otherBudget) || "another budget"}, not spending`]] : [])], matched ? "bill" : item.method)}</select>`, matched ? `Matched to your ${esc(matched.name)} bill, so it isn't counted twice. If that's wrong, choose how you paid.` : "Choose “Already in your bills” if this pays a bill you've listed, so it isn't counted twice.")}
     ${field("Credit card payments", `<select name="installments">${options(Array.from({ length: 24 }, (_, i) => [i + 1, i ? `${i + 1} months` : "All at once"]), item.installments)}</select>`)}`}
     ${budgets.length > 1 ? field("Budget", `<select name="budget">${options(budgets.map((b) => [b.id, b.name]), budgetId)}</select>`) : ""}
     ${foot("Save", "Delete")}`, (f) => {
@@ -1257,12 +1261,7 @@ const CHECK = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 
 function budgetMenu(open = $("#budget-menu").hidden, focus = false) {
   const menu = $("#budget-menu");
   const button = $("#budget-switch");
-  if (!open) {
-    if (focus) button.focus();
-    menu.hidden = true;
-    button.setAttribute("aria-expanded", "false");
-    return;
-  }
+  if (!open) return closeMenu(button, menu, focus);
   menu.innerHTML = `<div class="menu-list">${budgets.map((b) => `<button type="button" role="menuitemradio" aria-checked="${b.id === budgetId}" data-act="open-budget" data-id="${esc(b.id)}"><span>${esc(b.name)}</span>${b.id === budgetId ? CHECK : ""}</button>`).join("")}</div>
     <div class="menu-foot"><button type="button" role="menuitem" data-act="add-budget">Add a budget</button><button type="button" role="menuitem" data-act="manage-budgets">${budgets.length > 1 ? "Edit budgets" : "Rename this budget"}</button></div>`;
   menu.hidden = false;
@@ -1275,19 +1274,29 @@ function budgetMenu(open = $("#budget-menu").hidden, focus = false) {
   current.scrollIntoView({ block: "nearest" });
   if (focus) current.focus();
 }
-// Any tap outside closes it, and so does choosing something.
-document.addEventListener("click", (e) => { if (!$("#budget-menu").hidden && !e.target.closest("#budget-switch")) budgetMenu(false); }, true);
+// Both menus at the top work the same way: any tap outside closes them, and so does choosing something.
+function closeMenu(button, menu, focus = false) {
+  if (focus) button.focus();
+  menu.hidden = true;
+  button.setAttribute("aria-expanded", "false");
+}
+const MENUS = [["#budget-switch", "#budget-menu", budgetMenu], ["#bell", "#bell-menu", bellMenu]];
+document.addEventListener("click", (e) => {
+  for (const [button, menu] of MENUS) if (!$(menu).hidden && !e.target.closest(button) && !e.target.closest(`${menu} h2, ${menu} .empty`)) setTimeout(() => closeMenu($(button), $(menu)));
+}, true);
 document.addEventListener("keydown", (e) => {
-  if (e.target.id === "budget-switch" && e.key === "ArrowDown") { e.preventDefault(); return budgetMenu(true, true); }
-  if ($("#budget-menu").hidden) return;
-  if (e.key === "Escape") { e.preventDefault(); return budgetMenu(false, true); }
-  if (e.key === "Tab") return budgetMenu(false);
-  const items = $$("#budget-menu button");
-  const at = items.indexOf(document.activeElement);
-  const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: items.length - 1 }[e.key];
-  if (to === undefined) return;
-  e.preventDefault();
-  items[(to + items.length) % items.length].focus();
+  for (const [button, menu, toggle] of MENUS) {
+    if (e.target === $(button) && e.key === "ArrowDown") { e.preventDefault(); return toggle(true, true); }
+    if ($(menu).hidden) continue;
+    if (e.key === "Escape") { e.preventDefault(); return closeMenu($(button), $(menu), true); }
+    if (e.key === "Tab") return closeMenu($(button), $(menu));
+    const items = $$(`${menu} button`);
+    const at = items.indexOf(document.activeElement);
+    const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: items.length - 1 }[e.key];
+    if (to === undefined || !items.length) continue;
+    e.preventDefault();
+    return items[(to + items.length) % items.length].focus();
+  }
 });
 function manageBudgets() {
   if (budgets.length === 1) return editBudget(budgetId);
@@ -1511,7 +1520,7 @@ const actions = {
   "card-ok": (id) => { const b = findCardBill(id); budget.cardStatements[id] = { amount: Math.round(b.remaining * 100) / 100, currency: budget.displayCurrency, at: nowText() }; save(); },
   "go-alerts": () => go("setup"),
   "setup-phone": (id) => { remember("paydayPhone", id); render(); },
-  notices: showNotices,
+  notices: (id, el, e) => bellMenu(undefined, e.detail === 0),
   skipped: showSkipped,
   "skip-drop": async (id) => { await api(`/api/unread/${id}`, "DELETE").catch(() => {}); skipped = skipped.filter((u) => u.id !== id); render(); showSkipped(); },
   "go-check": () => { go("settings"); $("#alerts textarea").scrollIntoView({ block: "center" }); $("#alerts textarea").focus(); },

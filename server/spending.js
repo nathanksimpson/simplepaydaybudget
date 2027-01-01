@@ -62,7 +62,7 @@ const TWIN = (me, other, method) => `FROM spending AS ${other} WHERE ${other}.us
   AND ABS(julianday(${other}.created_at) - julianday(${me}.created_at)) < 300.0 / 86400`;
 export const TIDY_OLD_ALERTS = [
   `UPDATE spending AS a SET other_budget = COALESCE((SELECT b.budget_id ${TWIN("a", "b", "account")} LIMIT 1), '') WHERE a.source = 'alert' AND a.method = 'deposit' AND a.text_hash LIKE 't:%'`,
-  `UPDATE spending AS a SET other_budget = (SELECT b.budget_id ${TWIN("a", "b", "deposit")} LIMIT 1), method = 'moved' WHERE a.source = 'alert' AND a.method = 'account' AND a.text_hash LIKE 't:%' AND EXISTS (SELECT 1 ${TWIN("a", "b", "deposit")})`,
+  `UPDATE spending AS a SET other_budget = (SELECT b.budget_id ${TWIN("a", "b", "deposit")} LIMIT 1) WHERE a.source = 'alert' AND a.method = 'account' AND a.text_hash LIKE 't:%' AND EXISTS (SELECT 1 ${TWIN("a", "b", "deposit")})`,
   `UPDATE spending SET name = TRIM(SUBSTR(name, 1, LENGTH(name) - 5)) WHERE source = 'alert' AND name GLOB '* 구 [0-9][0-9][0-9]'`,
   `UPDATE spending SET name = TRIM(SUBSTR(name, 3)) WHERE source = 'alert' AND name GLOB '주 ?*'`,
 ];
@@ -307,11 +307,11 @@ export async function handleAlert(request, env) {
   ).bind(crypto.randomUUID(), userId, alert.name, alert.amount, alert.currency, alert.spentAt, alert.method, alert.installments, budgetId, alert.hasTime ? 1 : 0, textHash, new Date().toISOString()).run();
   if (!added.meta.changes) return reply({ result: "duplicate" });
   await startBalanceClock(env, userId, budgetId, alert.spentAt, now);
-  if (await pairTransfer(env, userId, budgetId, alert)) return reply({ result: "added", name: alert.name, amount: alert.amount, currency: alert.currency, method: alert.type === "deposit" ? "deposit" : "moved" }, 201);
+  await pairTransfer(env, userId, budgetId, alert); // it still counts as spending, unless you choose otherwise when editing it
   return reply({ result: "added", name: alert.name, amount: alert.amount, currency: alert.currency, method: alert.method }, 201);
 }
 
-// Money that leaves one of your budgets and lands in another within five minutes is a transfer, not spending.
+// Links the two halves when money leaves one of your budgets and lands in another within five minutes.
 // Each alert looks after it's been saved, so whichever comes second finds the first, even a split second apart.
 async function pairTransfer(env, userId, budgetId, alert) {
   if (!alert.transfer || (alert.type !== "deposit" && alert.method !== "account")) return false;
@@ -325,7 +325,7 @@ async function pairTransfer(env, userId, budgetId, alert) {
   if (!mine || !other) return false;
   const [out, into] = goesIn ? [other, mine] : [mine, other];
   await env.DB.batch([
-    env.DB.prepare("UPDATE spending SET method = 'moved', other_budget = ? WHERE id = ?").bind(into.budget_id, out.id),
+    env.DB.prepare("UPDATE spending SET other_budget = ? WHERE id = ?").bind(into.budget_id, out.id),
     env.DB.prepare("UPDATE spending SET other_budget = ? WHERE id = ?").bind(out.budget_id, into.id),
   ]);
   return true;
